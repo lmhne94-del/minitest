@@ -71,7 +71,19 @@
     const hp0 = a.hp;
     origAttackA(a, arrowDmg);
     if (role === 'guest' && a._rid && hp0 - a.hp > 0) send({ t: 'hita', id: a._rid, d: hp0 - a.hp });
-    else if (role === 'host' && hp0 - a.hp > 0) hitFx(a.x, a.y - 44, a.y - 16, hp0 - a.hp, '#c33');
+    else if (role === 'host' && hp0 - a.hp > 0) { hitFx(a.x, a.y - 44, a.y - 16, hp0 - a.hp, '#c33'); if (a.state === 'chase') a._ch = myId(); } // host đánh -> bò húc host
+  };
+  // Bò hoang bị ai đánh thì đuổi + húc đúng người đó (host chạy AI: tạm đặt "người chơi" = người bị nhắm; khách tự tính cú húc trúng mình)
+  const rawChaser = updateChaser;
+  updateChaser = function (a, def, dt) {
+    if (role !== 'host') return rawChaser(a, def, dt);
+    const me = myId();
+    let tgt = a._ch && a._ch !== me ? remotes.get(a._ch) : null;
+    if (a._ch && a._ch !== me && (!tgt || tgt.layer !== layer)) { a._ch = me; tgt = null; } // người bị nhắm đã thoát / vào hầm: quay lại đuổi host
+    if (!tgt) return rawChaser(a, def, dt);
+    const px = player.x, py = player.y, h = hurt;
+    player.x = tgt.x; player.y = tgt.y; hurt = () => {};
+    try { return rawChaser(a, def, dt); } finally { player.x = px; player.y = py; hurt = h; }
   };
 
   // Vật phẩm rơi: mọi đồ rơi ở mặt đất được gắn id và gửi cho người kia; ai nhặt trước thì báo xoá ở máy còn lại
@@ -114,7 +126,13 @@
   };
   updateAnimals = function (dt) {
     if (!mobsFresh()) return origUpdateA(dt);
-    for (const a of animals) if (a._rid) { smooth(a, dt); a.animT += dt; }
+    for (const a of animals) if (a._rid) {
+      smooth(a, dt); a.animT += dt;
+      // bò đang đuổi MÌNH (do mình đánh): máy này tự tính cú húc trúng mình
+      a._cd = (a._cd || 0) - dt;
+      const f = ANIMALS[a.kind] && ANIMALS[a.kind].fight;
+      if (f && a.state === 'chase' && a._ch === myId() && a._cd <= 0 && player.hp > 0 && Math.hypot(a.x - player.x, a.y - player.y) < f.range + 14) { a._cd = 1.4; hurt(f.dmg); burst(player.x, player.y - 10, '#d9d2c0', 6, 120); }
+    }
   };
 
   const origUpdateSp = updateSpiders;
@@ -151,7 +169,7 @@
       zs.push([rid(z), z.type, Math.round(z.x), Math.round(z.y), z.hp, z.maxHp, z.face, z.dead ? 1 : 0, z.deadT, z.hurtT, z.moving ? 1 : 0, z.running ? 1 : 0, z.aggro ? 1 : 0, z.atkT || 0]);
     }
     for (const a of animals) {
-      as.push([rid(a), a.kind, Math.round(a.x), Math.round(a.y), a.hp, a.dir, a.state, a.baby || 0, a.tame ? 1 : 0, a.milk ? 1 : 0, a.home ? Math.round(a.home.x) : 0, a.home ? Math.round(a.home.y) : 0, a.love > 0 ? 1 : 0]);
+      as.push([rid(a), a.kind, Math.round(a.x), Math.round(a.y), a.hp, a.dir, a.state, a.baby || 0, a.tame ? 1 : 0, a.milk ? 1 : 0, a.home ? Math.round(a.home.x) : 0, a.home ? Math.round(a.home.y) : 0, a.love > 0 ? 1 : 0, a.state === 'chase' ? (a._ch || myId()) : '']);
     }
     const ss = [];
     for (const sp of spiders) {
@@ -273,11 +291,12 @@
     }
     for (let i = spiders.length - 1; i >= 0; i--) if (spiders[i]._rid && !seenS.has(spiders[i]._rid)) spiders.splice(i, 1);
     const curA = new Map(animals.filter((a) => a._rid).map((a) => [a._rid, a]));
-    for (const [id, kind, x, y, hp, dir, state, baby, tame, milk, hx, hy, love] of msg.a) {
+    for (const [id, kind, x, y, hp, dir, state, baby, tame, milk, hx, hy, love, ch] of msg.a) {
       seenA.add(id);
       let a = curA.get(id);
       if (!a) { a = makeAnimal(kind, x, y, {}); a._rid = id; animals.push(a); }
-      Object.assign(a, { tx: x, ty: y, hp, dir, state, baby, tame: !!tame, milk: !!milk, love: love ? 25 : 0 });
+      if (hp < a.hp) a.barUntil = gameTime + 6; // con vật mất máu (do host / người khác đánh): hiện thanh máu như đòn của mình
+      Object.assign(a, { tx: x, ty: y, hp, dir, state, baby, tame: !!tame, milk: !!milk, love: love ? 25 : 0, _ch: ch || '' });
       if (tame) a.home = { x: hx, y: hy };
     }
     for (let i = animals.length - 1; i >= 0; i--) if (animals[i]._rid && !seenA.has(animals[i]._rid)) animals.splice(i, 1);
@@ -290,17 +309,26 @@
   isSwimming = function () { return !seated && origIsSwimming(); }; // ngồi trong thuyền thì không vẽ kiểu bơi
   drawPlayer = function (camX, camY) {
     if (!role) return origDrawPlayer(camX, camY);
-    const keys = ['x', 'y', 'faceX', 'faceY', 'moving', 'running', 'animTime', 'invuln', 'sinceHurt'];
+    const keys = ['x', 'y', 'faceX', 'faceY', 'moving', 'running', 'animTime', 'invuln', 'sinceHurt', 'hp'];
     const mine = {}; keys.forEach((k) => { mine[k] = player[k]; });
     const myAtk = attackAnim, mySwing = swingTool, myBoat = boating, myHoe = hoeSwing, myFlip = boatFlip;
-    const restore = () => { Object.assign(player, mine); attackAnim = myAtk; swingTool = mySwing; boating = myBoat; hoeSwing = myHoe; };
+    const myWater = waterSwing;
+    const restore = () => { Object.assign(player, mine); waterSwing = myWater; attackAnim = myAtk; swingTool = mySwing; boating = myBoat; hoeSwing = myHoe; };
     const drawRemote = (r, inBoat, sit) => {
       const sx = r.x - camX, sy = r.y - camY;
       if (sx < -80 || sy < -80 || sx > canvas.width + 80 || sy > canvas.height + 80) return;
-      attackAnim = r.atk > 0 ? r.atk : 0; swingTool = r.sw || null; boating = inBoat; hoeSwing = null; // đòn đánh là của người kia, không phải của mình
-      Object.assign(player, { x: r.x, y: r.y, faceX: r.faceX, faceY: r.faceY, moving: r.moving, running: r.running, animTime: r.animTime, invuln: 0, sinceHurt: 99 });
+      attackAnim = r.atk > 0 ? r.atk : 0; swingTool = r.sw || null; boating = inBoat; hoeSwing = null; waterSwing = null; // đòn đánh là của người kia, không phải của mình
+      Object.assign(player, { x: r.x, y: r.y, faceX: r.faceX, faceY: r.faceY, moving: r.moving, running: r.running, animTime: r.animTime, invuln: 0, sinceHurt: 99, hp: MAX_HP }); // hp = đầy để không vẽ thanh máu của mình lên đầu người khác
       seated = sit;
+      // người khác KHÔNG được vẽ bằng đồ của mình: tắt sprite cầm Sách Hệ, nón, dụng cụ trên tay, cung, giáp nguyên bộ + bộ đồ theo cấp dụng cụ
+      const bhA = window.BookHold && BookHold.active, hw = hatWorn, bsa = bowSpriteActive, fst = fullSetTier, olv = outfitLevel;
+      if (window.BookHold) BookHold.active = () => false;
+      hatWorn = () => false; bowSpriteActive = () => false; fullSetTier = () => null; outfitLevel = () => 1;
       try { origDrawPlayer(camX, camY); } catch (e) { /* bỏ qua lỗi vẽ */ }
+      finally {
+        if (window.BookHold) BookHold.active = bhA;
+        hatWorn = hw; bowSpriteActive = bsa; fullSetTier = fst; outfitLevel = olv;
+      }
       seated = false;
       drawName(sx, sy, r.name, sit ? 14 : 0);
     };
@@ -535,7 +563,7 @@
       case 'spell': onSpell(from, msg); if (role === 'host') broadcast(msg, from); break;
       case 'hita': {
         const i = animals.findIndex((q) => q._id === msg.id);
-        if (i >= 0 && layer === 0) { const a = animals[i]; a.hp -= msg.d; a.state = 'flee'; a.t = 3; hitFx(a.x, a.y - 44, a.y - 16, msg.d, '#c33', from); if (a.hp <= 0) animals.splice(i, 1); }
+        if (i >= 0 && layer === 0) { const a = animals[i]; a.hp -= msg.d; a.barUntil = gameTime + 6; if (ANIMALS[a.kind].fight && !a.tame) { a.state = 'chase'; a.t = 12; a.atkT = 0; a._ch = from; } else { a.state = 'flee'; a.t = 3; } hitFx(a.x, a.y - 44, a.y - 16, msg.d, '#c33', from); if (a.hp <= 0) animals.splice(i, 1); }
         break;
       }
       case 'pos': {

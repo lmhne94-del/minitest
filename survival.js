@@ -141,6 +141,7 @@ const SEA = 39; // biển sâu ngoài mặt đất: không lội được, đạ
 const IBLOCK = 36, DBLOCK = 37, CBLOCK = 38; // khối sắt, khối kim cương, khối than
 const DROD = 60; // Cột Thu Lôi Tím (bán ở Chợ Đen): hút sét trong 22 ô, không cháy hỏng, giật điện quái xung quanh
 const FOSSIL = 61; // Hoá Thạch Rồng (rớt từ Hỗn Nguyên Long Vương): vật trang trí đặt được, chiếm 1 ô nhưng vẽ rộng ~4 ô (assets/final_boss/fossil.webp)
+const TORCH_T = 62; // đuốc đặt xuống đất: tự toả sáng, không cần bấm T (BUILD, item 'torch')
 const LEGACY_STEP = 21; // bậc thang đã bị xoá khỏi game: ô cũ trong save được dọn thành đất trống khi tải
 const WALKABLE_BUILD = new Set([WDOOR_O, IDOOR_O, CARPET, WFLOOR, FARM]); // đi xuyên qua được
 const DOOR_PAIR = { [WDOOR]: WDOOR_O, [WDOOR_O]: WDOOR, [IDOOR]: IDOOR_O, [IDOOR_O]: IDOOR };
@@ -158,6 +159,7 @@ const BUILD = [
   { item: 'roof',   tile: ROOF,   name: 'Mái nhà',    desc: 'Lợp mái cho nhà. R để xoay hướng', hp: 8, tool: 'axe', minTier: 0, chip: '#a3402f' },
   { item: 'wfloor', tile: WFLOOR, name: 'Sàn gỗ',     desc: 'Lót sàn trong nhà', hp: 3, tool: 'axe', minTier: 0, chip: '#c28a46' },
   { item: 'carpet', tile: CARPET, name: 'Thảm',       desc: 'Trang trí sàn nhà', hp: 2, tool: 'axe', minTier: 0, chip: '#b03a3a' },
+  { item: 'torch',  tile: TORCH_T, name: 'Đuốc',     desc: 'Chọn trên thanh nhanh rồi bấm chuột trái để đặt xuống đất: tự toả sáng. Đập (tay / rìu) để nhặt lại', hp: 1, tool: 'axe', minTier: 0, chip: '#ff8a1f' },
   { item: 'lamp',   tile: LAMP,   name: 'Đèn lồng',   desc: 'Toả sáng ban đêm', hp: 3, tool: 'axe', minTier: 0, chip: '#ffd34d' },
   { item: 'fence',  tile: FENCE,  name: 'Hàng rào',   desc: 'Rào ruộng để zombie không giẫm nát cây. R để xoay hướng', hp: 5, tool: 'axe', minTier: 0, chip: '#8a5a2b' },
   { item: 'pot',    tile: POT,    name: 'Chậu cây',   desc: 'Trang trí nhà', hp: 4, tool: 'axe', minTier: 0, chip: '#7a4a2b' },
@@ -835,6 +837,7 @@ function houseExitBlocked(tx, ty) {
 }
 
 function enterHouse(o) {
+  if (window.Coop && Coop.houseBusy && Coop.houseBusy(o.key)) { say('Có người đang ở trong nhà này'); return; } // co-op: mỗi căn một người một lúc
   const d = doorPos(o);
   houseRet = { x: d.x, y: d.y + 18 };
   houseCur = { obj: o, bedTiles: o.w >= 5 ? [{ x: -3, y: -4 }, { x: 3, y: -4 }] : [{ x: -3, y: -4 }] };
@@ -1300,7 +1303,7 @@ function updateVillagers(dt) {
       }
     }
     for (const v of [...activeVillages]) {
-      if (Math.hypot(v.cx * TILE - player.x, v.cy * TILE - player.y) > 2600) {
+      if (Math.hypot(v.cx * TILE - player.x, v.cy * TILE - player.y) > 2600 && !(window.Coop && Coop.nearAnyone && Coop.nearAnyone(v.cx * TILE, v.cy * TILE, 2600))) { // host: còn khách ở gần thì giữ làng
         v.spawned = false;
         activeVillages.delete(v);
         for (let i = villagers.length - 1; i >= 0; i--) if (villagers[i].v === v) villagers.splice(i, 1);
@@ -1314,6 +1317,7 @@ function updateVillagers(dt) {
   for (const vl of [...villagers]) {
     vl.animT += dt;
     if (vl.say) { vl.say.t -= dt; if (vl.say.t <= 0) vl.say = null; }
+    if (vl.puppet) continue; // khách co-op: vị trí do host gửi (multiplayer.js)
 
     if (vl.inside) { // đang ngủ trong nhà: sáng ra mới ra ngoài
       if (!night) {
@@ -2103,6 +2107,7 @@ function updateWarriors(dt) {
     h.animT += dt;
     h.atkCd = Math.max(0, h.atkCd - dt);
     h.hurtFlash = Math.max(0, h.hurtFlash - dt);
+    if (h.puppet) continue; // khách co-op: vị trí / máu do host gửi (multiplayer.js)
 
     if (h.down > 0) { // ngã xuống: hồi lại ở trụ sau một lúc
       h.down -= dt;
@@ -2445,7 +2450,7 @@ function updateAnimals(dt) {
   const lureId = typeof sel === 'string' && inv[sel] > 0 ? sel : null;
   for (let i = animals.length - 1; i >= 0; i--) {
     const a = animals[i];
-    if (Math.hypot(a.x - player.x, a.y - player.y) > 1500) { if (!a.tame) animals.splice(i, 1); continue; } // vật nuôi ở xa thì đứng yên, không biến mất
+    if (Math.hypot(a.x - player.x, a.y - player.y) > 1500 && !(window.Coop && Coop.nearAnyone && Coop.nearAnyone(a.x, a.y, 1500))) { if (!a.tame) animals.splice(i, 1); continue; } // vật nuôi ở xa thì đứng yên, không biến mất (co-op: host vẫn chạy thú ở gần khách)
     const def = ANIMALS[a.kind];
     a.animT += dt;
     a.t -= dt;
@@ -3746,7 +3751,6 @@ const ITEMS = {
   flesh:  { name: 'Thịt thối',     desc: 'Chọn trên thanh công cụ để ăn: no thêm 8. Nướng trong lò sẽ ngon hơn' },
   cookedflesh: { name: 'Thịt nướng', desc: 'Chọn trên thanh công cụ để ăn: no thêm 30' },
   bed:    { name: 'Giường',        desc: 'Chọn rồi bấm chuột trái để đặt. Nhấn E để ngủ ban đêm' },
-  torch:  { name: 'Đuốc',          desc: 'Nhấn T: sáng hơn trong 60 giây' },
   potion: { name: 'Thuốc hồi máu', desc: 'Mua ở Tạp hoá. Bấm chuột trái khi chọn trên thanh nhanh: hồi 35 máu' },
   antidote: { name: 'Thuốc Giải Độc', desc: 'Bán ở Chợ Đen (ban đêm). Bấm chuột trái khi chọn trên thanh nhanh: giải độc nhện cắn ngay lập tức. Dâng 1 chai cho Phù Thủy để học Độc Tiễn (Z, hệ Độc)', how: 'mua ở Chợ Đen (ban đêm) với 8 ngọc lục bảo' },
   boat: { name: 'Thuyền', desc: 'Chọn rồi bấm chuột trái lên mặt nước (gần bờ) để đặt thuyền; đập thuyền 3 lần (tay / rìu / kiếm) để nhặt lại. Đứng gần bấm E để lên / xuống, chèo bằng W/A/S/D (Shift chèo nhanh). Thuyền chỉ đi trên nước', how: 'chế tạo bằng gỗ (7 gỗ)' },
@@ -8545,7 +8549,7 @@ function loadGame() {
     for (const k in gearBag) gearBag[k] = Number((d.gearBag || {})[k]) || 0; // save cũ lưu true/false
     hatOn = Boolean(d.hatOn);
     swordBonus = Number(d.swordBonus) || 0;
-    torchTime = d.torchTime || 0;
+    torchTime = 0; // đuốc cũ (cháy 60 giây trên người) đã đổi thành đuốc đặt xuống đất
     spawnPoint = d.spawnPoint || null;
     for (const k in tools) setTool(k, tools[k], d.toolDur ? d.toolDur[k] : undefined); // save cũ chưa có độ bền: coi như còn mới
     slots.fill(null);
@@ -8694,7 +8698,7 @@ window.addEventListener('keydown', (e) => {
     const nd = nearestHouseDoor(80);
     const nr = hv ? null : nearestRadio(90);
     const nvr = hv ? null : nearestVillageRadio(90);
-    if (boating) useBoat(); // đang trên thuyền: E để lên bờ
+    if (boating || (window.Coop && Coop.riding && Coop.riding())) useBoat(); // đang trên thuyền (hoặc ngồi nhờ thuyền người khác): E để lên bờ
     else if (hv && hv.kind === 'chest') openChest(hv.c);
     else if (hv && hv.kind === 'furnace') openFurnace(hv.t);
     else if (hv && hv.kind === 'store') openStorage(hv.t);
@@ -8728,7 +8732,6 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyR' && !ui) rotateAction();
   if (e.code === 'KeyH' && !ui) digDown(); // H: đào / lấp hầm (thuốc: bấm vào ô thuốc trên thanh nhanh)
-  if (e.code === 'KeyT') useTorch();
   if (e.code === 'KeyG') {
     const all = e.ctrlKey || e.metaKey;
     if (all) e.preventDefault(); // Ctrl+G của trình duyệt là "tìm tiếp"
@@ -8931,7 +8934,6 @@ function useItem(id) {
   else if (id === 'potion') usePotion();
   else if (id === 'antidote') useAntidote();
   else if (id === 'dragonpotion') { if (window.FinalBoss) FinalBoss.usePotion(); }
-  else if (id === 'torch') useTorch();
   else if (id === 'nonla') toggleHat();
   // Vật phẩm đặt được (bàn, lò, giường, rương, cột thu lôi): chọn trên thanh nhanh rồi bấm chuột trái vào ô muốn đặt
 }
@@ -10614,6 +10616,15 @@ const BUILD_DRAW = {
     if (!i.n[3]) { ctx.fillStyle = '#e0b84a'; ctx.fillRect(x + 2, y, 3, TILE); }
     if (!i.n[1]) { ctx.fillStyle = '#e0b84a'; ctx.fillRect(x + TILE - 5, y, 3, TILE); }
   },
+  [TORCH_T](x, y) {
+    const fl = Math.sin(gameTime * 12 + x * 0.13 + y * 0.07);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(x + 24, y + 43, 9, 4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,170,60,0.28)'; ctx.beginPath(); ctx.arc(x + 24, y + 17, 15 + fl * 1.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#5a3a18'; ctx.fillRect(x + 21, y + 22, 6, 21);
+    ctx.fillStyle = '#7a4f26'; ctx.fillRect(x + 22, y + 22, 3, 21);
+    ctx.fillStyle = '#ff8a1f'; ctx.beginPath(); ctx.moveTo(x + 24, y + 3 + fl); ctx.lineTo(x + 31, y + 15); ctx.lineTo(x + 24, y + 23); ctx.lineTo(x + 17, y + 15); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffe27a'; ctx.beginPath(); ctx.moveTo(x + 24, y + 11); ctx.lineTo(x + 28, y + 17); ctx.lineTo(x + 24, y + 22); ctx.lineTo(x + 20, y + 17); ctx.closePath(); ctx.fill();
+  },
   [LAMP](x, y) {
     ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(x + 24, y + 42, 12, 5, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x + 22, y + 18, 4, 24);
@@ -11414,13 +11425,14 @@ function drawLighting(camX, camY) {
       const y0 = Math.floor(camY / TILE) - 8, y1 = Math.floor((camY + H) / TILE) + 8;
       for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
         const lt = getTile(tx, ty);
-        if (lt === LAMP || lt === DROD || lt === LAVA) lampCache.list.push(lt, tx, ty);
+        if (lt === LAMP || lt === TORCH_T || lt === DROD || lt === LAVA) lampCache.list.push(lt, tx, ty);
       }
     }
     const L = lampCache.list;
     for (let i = 0; i < L.length; i += 3) {
       const lt = L[i], tx = L[i + 1], ty = L[i + 2];
-      if (lt === LAMP) light((tx + 0.5) * TILE - camX, (ty + 0.4) * TILE - camY, 7 * TILE, 0.95, 0.55); // đèn lồng sáng ~5 ô, mờ dần tới 7 ô
+      if (lt === TORCH_T) light((tx + 0.5) * TILE - camX, (ty + 0.35) * TILE - camY, (4.6 + Math.sin(gameTime * 11 + tx * 3 + ty) * 0.15) * TILE, 0.9, 0.5); // đuốc đặt xuống đất: sáng ~3-4 ô, lập loè nhẹ
+      else if (lt === LAMP) light((tx + 0.5) * TILE - camX, (ty + 0.4) * TILE - camY, 7 * TILE, 0.95, 0.55); // đèn lồng sáng ~5 ô, mờ dần tới 7 ô
       else if (lt === DROD) light((tx + 0.5) * TILE - camX, (ty + 0.2) * TILE - camY, 4.5 * TILE, 0.85, 0.4); // Cột Thu Lôi Tím toả sáng tím
       else light((tx + 0.5) * TILE - camX, (ty + 0.5) * TILE - camY, 3.2 * TILE, 0.9, 0.4); // dung nham toả sáng, thấy từ xa trong hầm tối
     }
@@ -12230,7 +12242,7 @@ function drawHud(W, H) {
 
 // ---------- Túi đồ kiểu Minecraft (nhấn B hoặc C) ----------
 const SLOT = 40;
-const HOTBAR = ['axe', 'axe2', 'pickaxe', 'pickaxe2', 'hoe', 'hoe2', 'watercan', 'sword', 'sword2', 'bow', 'arrow', 'bucket', 'table', 'furnace', 'mill', 'oven', 'radio', 'pen', 'chestbox', 'bed', ...BUILD.map((b) => b.item), 'torch', 'potion', 'antidote', 'rod', 'darkrod', 'dragonfossil', 'boat', 'beef', 'pork', 'chicken', 'baked', 'cookedflesh', 'apple', 'rawbeef', 'rawpork', 'rawchicken', 'flesh', 'phobowl', 'cake', 'banhchung', 'banhmi', 'friedegg', 'milk', 'egg', 'veg', 'orange', 'banana', 'fish', 'grilledfish', 'nonla', ...Object.keys(CROPS).map((k) => 'seed_' + k), ...Object.keys(CROPS).filter((k) => CROPS[k].food).map((k) => 'crop_' + k), 'crop_wheat', 'crop_rice', ...TOME_KEYS];
+const HOTBAR = ['axe', 'axe2', 'pickaxe', 'pickaxe2', 'hoe', 'hoe2', 'watercan', 'sword', 'sword2', 'bow', 'arrow', 'bucket', 'table', 'furnace', 'mill', 'oven', 'radio', 'pen', 'chestbox', 'bed', ...BUILD.map((b) => b.item), 'potion', 'antidote', 'rod', 'darkrod', 'dragonfossil', 'boat', 'beef', 'pork', 'chicken', 'baked', 'cookedflesh', 'apple', 'rawbeef', 'rawpork', 'rawchicken', 'flesh', 'phobowl', 'cake', 'banhchung', 'banhmi', 'friedegg', 'milk', 'egg', 'veg', 'orange', 'banana', 'fish', 'grilledfish', 'nonla', ...Object.keys(CROPS).map((k) => 'seed_' + k), ...Object.keys(CROPS).filter((k) => CROPS[k].food).map((k) => 'crop_' + k), 'crop_wheat', 'crop_rice', ...TOME_KEYS];
 
 // Kho đồ kiểu Minecraft: 36 ô tự do (ô 0-8 là thanh nhanh, ô 9-35 là túi). Món nào nằm ô nào là do người chơi
 // kéo thả, trống ô nào cũng được. Số lượng vẫn lấy từ inv / gearBag; dụng cụ chỉ chiếm 1 ô.

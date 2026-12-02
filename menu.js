@@ -890,7 +890,7 @@
     { id: 'run', label: 'Chạy', def: 'ShiftLeft' }, { id: 'act', label: 'Đào / chặt / đánh (phím phụ)', def: 'Space' },
     { id: 'use', label: 'Tương tác', def: 'KeyE' }, { id: 'bag', label: 'Túi đồ', def: 'KeyB' },
     { id: 'map', label: 'Bản đồ lớn', def: 'KeyM' }, { id: 'book', label: 'Sách phép', def: 'KeyK' },
-    { id: 'torch', label: 'Đuốc', def: 'KeyT' }, { id: 'drop', label: 'Vứt đồ', def: 'KeyG' },
+    { id: 'drop', label: 'Vứt đồ', def: 'KeyG' },
     { id: 'rot', label: 'Xoay', def: 'KeyR' }, { id: 'dig', label: 'Đào / lấp hầm', def: 'KeyH' },
     { id: 'save', label: 'Lưu game', def: 'F5' },
   ];
@@ -1167,7 +1167,7 @@
   xstage.innerHTML = '<button class="mc-back" data-mx="back">← Quay lại</button>' +
     '<div class="mc-loginbox mc-mxbox"><div class="mc-logo" style="font-size:60px">Nhiều người</div>' +
     '<div class="mc-sub" style="margin-bottom:18px">Chơi co-op cùng bạn bè bằng mã phòng</div>' +
-    '<div class="mc-lbl" style="text-align:left">Tên hiển thị</div><input class="mc-input" id="mx-name" maxlength="12" autocomplete="off">' +
+    '<div class="mx-me">Tên nhân vật: <b id="mx-name"></b></div>' +
     '<button class="mc-lb k" data-mx="host" style="margin-top:20px"><i>＋</i><span>Tạo phòng</span></button>' +
     '<label class="mx-chk"><input type="checkbox" id="mx-cheat"><span>Cho phép cheat <small>(chỉ chủ phòng dùng được)</small></span></label>' +
     '<div id="mx-worlds" class="mx-worlds"></div>' +
@@ -1181,17 +1181,16 @@
   const xCheat = xstage.querySelector('#mx-cheat'), xBox = xstage.querySelector('.mc-mxbox'), xName = xstage.querySelector('#mx-name'), xCode = xstage.querySelector('#mx-code'), xMsg = xstage.querySelector('#mx-msg'), xWorlds = xstage.querySelector('#mx-worlds');
   const multiOpen = () => !xroot.classList.contains('hidden');
   function xsay(t) { xMsg.textContent = t || ''; }
+  const coopName = () => (getCharName() || (account && account.name) || 'Người chơi').slice(0, 16); // tên nhân vật đặt ở Hồ sơ
   function showMulti() {
-    let n = ''; try { n = localStorage.getItem('mp-name') || ''; } catch (e) { /* bỏ qua */ }
-    if (!n) { const el = document.getElementById('mc-name'); n = el ? el.textContent.trim() : ''; if (n === 'Player') n = ''; }
-    xName.value = n.slice(0, 12); xCode.value = ''; xsay(''); xWorlds.classList.remove('on'); xWorlds.innerHTML = ''; xBox.classList.remove('pick'); xCheat.checked = false;
+    xName.textContent = coopName(); xCode.value = ''; xsay(''); xWorlds.classList.remove('on'); xWorlds.innerHTML = ''; xBox.classList.remove('pick'); xCheat.checked = false;
     xroot.classList.remove('hidden');
   }
   function hideMulti() { xroot.classList.add('hidden'); }
   function saveCoopName() {
-    const v = xName.value.trim().slice(0, 12);
+    const v = coopName();
     try { localStorage.setItem('mp-name', v); } catch (e) { /* bỏ qua */ }
-    const f = document.getElementById('mp-name'); if (f) { f.value = v; f.dispatchEvent(new Event('input')); } // báo cho multiplayer.js
+    if (window.Coop && window.Coop.setName) window.Coop.setName(v); // báo cho multiplayer.js
   }
   function renderCoopWorlds() {
     xWorlds.innerHTML = '<div class="mc-lbl">Chọn thế giới để mở phòng</div>' + store.slots.map((m, i) =>
@@ -1234,10 +1233,10 @@
   });
   xCode.addEventListener('input', () => { xCode.value = xCode.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
   xCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); xstage.querySelector('[data-mx=join]').click(); } e.stopPropagation(); });
-  xName.addEventListener('keydown', (e) => { e.stopPropagation(); });
   // Chạy sau khi game đã bắt đầu: mở phòng hoặc vào phòng bằng mã, và hiện bảng co-op để thấy mã / trạng thái
   function runCoop(c) {
     const C = window.Coop; if (!C) { say('Không tải được multiplayer.js'); return; }
+    saveCoopName(); // luôn dùng tên nhân vật hiện tại ở Hồ sơ
     const pn = document.getElementById('mp-panel'); if (pn) pn.classList.add('open');
     if (c.role === 'host') C.host({ cheats: !!c.cheats });
     else { try { if (window.setCreativeMode) setCreativeMode(false); } catch (e) { /* bỏ qua */ } C.join(c.code); } // khách không được mang chế độ sáng tạo (bất tử, đánh 1 nhát) từ ô lưu vào phòng

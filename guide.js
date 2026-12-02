@@ -15,7 +15,7 @@ window.GAME_GUIDE = {
     { keys: 'Chuột phải', text: 'Nhổ cây / lấp đất' },
     { keys: '{bag} hoặc C', text: 'Mở túi đồ' },
     { keys: '{use}', text: 'Tương tác (rương, lò, chợ…)' },
-    { keys: '{rot} {dig} {torch} {drop}', text: 'Xoay · đào/lấp hầm · đuốc · vứt đồ' },
+    { keys: '{rot} {dig} {drop}', text: 'Xoay · đào/lấp hầm · vứt đồ' },
     { keys: '{book}', text: 'Sách phép (khi đã có)' },
     { keys: '{map}', text: 'Bản đồ' },
     { keys: '{save}', text: 'Lưu game vào ô thế giới đang chơi' },

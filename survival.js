@@ -8516,6 +8516,20 @@ function saveGame() {
   } catch (e) { /* bộ nhớ đầy hoặc bị chặn: bỏ qua */ }
 }
 
+// Đưa nhân vật về trạng thái mới tinh: túi đồ, hotbar, dụng cụ, giáp, mana... (dùng khi vào thế giới mới hoặc khi khách vào phòng)
+function resetCharacterState() {
+  for (const k in inv) inv[k] = 0;
+  for (const k in tools) setTool(k, 0);
+  for (const k in gear) gear[k] = false;
+  for (const k in gearBag) gearBag[k] = 0;
+  slots.fill(null); grid.fill(null); bags.length = 0;
+  hatOn = false; swordBonus = 0; torchTime = 0; spawnPoint = null; score = 0;
+  canUses = 0; bucketWater = false; bucketLava = false;
+  mana = 0; armorHp = 0; armorLast = 0;
+  stamina = MAX_STAMINA; staminaTired = false;
+  player.hp = MAX_HP; player.hpGhost = MAX_HP; player.hunger = MAX_HUNGER;
+}
+
 function loadGame() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -13852,11 +13866,13 @@ Promise.all([loadSprites(), loadFx(), loadZombieSprites(), loadAnimalSprites(), 
   const begin = () => {
     if (window.GAME_RUNNING) return;
     window.GAME_RUNNING = true;
-    if (loadGame()) say('Đã tải game đã lưu');
+    // Khách vào phòng co-op: không đọc ô lưu của mình (tránh mang kho đồ / sáng tạo từ thế giới khác vào phòng của người khác)
+    if (!window.MC_GUEST && loadGame()) say('Đã tải game đã lưu');
     else {
+      resetCharacterState(); // thế giới mới / khách: nhân vật sạch, không giữ kho đồ của thế giới trước
       setSeed(Math.floor(Math.random() * 2147483646) + 1); // thế giới mới ngẫu nhiên
-      spawnStarterChest();
-      say(loadNotice || 'Thế giới mới!');
+      if (!window.MC_GUEST) spawnStarterChest(); // khách nhận thế giới + rương từ host
+      say(window.MC_GUEST ? 'Đang vào phòng…' : (loadNotice || 'Thế giới mới!'));
     }
     last = performance.now();
     requestAnimationFrame(frame);

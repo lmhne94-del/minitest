@@ -380,7 +380,11 @@
   // Vào game bằng ô i: nếu game đang chạy thì lưu rồi tải lại trang để dọn sạch trạng thái
   function startSlot(i) {
     if (window.GAME_RUNNING) {
-      if (i === curSlot) { hideMaps(); closeMenu(); return; }
+      if (i === curSlot && !(pendingCoop && pendingCoop.role === 'guest')) { // đang ở đúng thế giới này: không cần nạp lại (trừ khách vào phòng, phải nạp lại để có nhân vật mới)
+        hideMaps(); hideMulti(); closeMenu();
+        if (pendingCoop) { const c = pendingCoop; pendingCoop = null; setTimeout(() => runCoop(c), 100); } // host mở phòng ngay trên thế giới đang chơi
+        return;
+      }
       try { saveGame(); } catch (e) { /* bỏ qua */ }
       try { sessionStorage.setItem('mc-autostart', String(i)); if (pendingCoop) sessionStorage.setItem('mc-coop', JSON.stringify(pendingCoop)); if (newWorldLoading) sessionStorage.setItem('mc-loading', 'new'); } catch (e) { /* bỏ qua */ }
       location.reload(); return;
@@ -459,10 +463,11 @@
     curSlot = i; store.last = i; m.lastPlayed = Date.now(); saveStore();
     try { SAVE_KEY = slotKey(i); } catch (e) { /* bỏ qua */ }
     window.MC_SLOT = i; window.MC_MODE = m.mode;
+    window.MC_GUEST = !!(pendingCoop && pendingCoop.role === 'guest'); // khách co-op: nhân vật mới tinh, không đọc ô lưu
     hideMaps(); root.classList.add('hidden');
     const begin = () => {
       window.GAME_BEGIN();
-      try { if (window.setCreativeMode) setCreativeMode(m.mode === 'creative'); } catch (e) { /* bỏ qua */ }
+      try { if (window.setCreativeMode) setCreativeMode(m.mode === 'creative' && !window.MC_GUEST); } catch (e) { /* bỏ qua */ } // khách vào phòng không mang chế độ sáng tạo
       window.MENU_OPEN = false;
       setTimeout(loader.finish, Math.max(0, LOAD_MIN_MS - (Date.now() - t0)));
       if (pendingCoop) { const c = pendingCoop; pendingCoop = null; setTimeout(() => runCoop(c), 600); }

@@ -266,9 +266,9 @@
     canUses = WATERCAN_USES;
   }
   function setCreative(on) {
+    window.CREATIVE_ON = on; // luôn đồng bộ cờ (bảng chọn đồ trong túi), kể cả khi trạng thái không đổi
     if (on === creative) return;
-    creative = on;
-    window.CREATIVE_ON = on; // survival.js dựa vào cờ này để hiện bảng chọn đồ trong túi đồ
+    creative = on; // survival.js dựa vào cờ này để hiện bảng chọn đồ trong túi đồ
     if (on) {
       savedDmg = { tool: TOOL_DMG.slice(), weapon: JSON.parse(JSON.stringify(WEAPON_DMG)) };
       for (let i = 0; i < TOOL_DMG.length; i++) TOOL_DMG[i] = 9999;

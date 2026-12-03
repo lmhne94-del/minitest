@@ -968,6 +968,7 @@ function loadBlackMarketSprite() {
     loadImage('assets/final_boss/fossil.webp').then((img) => { FS.img = img; }),
     loadImage('assets/boat/rowboat.webp').then((img) => { BT.sheet = img; }),
     loadImage('assets/boat/boat_icon.webp').then((img) => { BT.icon = img; }),
+    loadImage('assets/boat/duo.webp').then((img) => { BT.duo = img; }),
   ]);
 }
 
@@ -5140,7 +5141,22 @@ function openChest(c = nearestChest(90)) {
     }
     return l;
   };
-  const loot = c.mine ? mineLoot() : c.legend ? legendLoot() : c.house ? houseLoot() : c.rare ? {
+  const omniLoot = () => { // rương báu BOSS CUỐI: phần thưởng xứng tầm trận cuối
+    const l = {
+      diamond: rnd(6, 10), gold: rnd(10, 16), iron: rnd(12, 18), emerald: rnd(18, 26),
+      meteorshard: rnd(3, 5), potion: rnd(5, 8), phobowl: rnd(2, 3), cake: rnd(2, 3), torch: rnd(6, 10),
+    };
+    // Luôn có 2 món giáp kim cương khác nhau (thêm 35% có món thứ 3)
+    const pool = ARMOR_SLOTS.map((k) => 'd' + k).sort(() => Math.random() - 0.5);
+    const pieces = pool.slice(0, Math.random() < 0.35 ? 3 : 2);
+    pieces.forEach((slot, j) => {
+      gearBag[slot] += 1;
+      floaters.push({ x: p.x, y: p.y - 40 - (12 + j) * 18, text: '+1 ' + ARMOR_NAME[slot].toLowerCase(), life: 2.4, color: '#7fe8ff' });
+    });
+    floaters.push({ x: p.x, y: p.y - 40 - (12 + pieces.length) * 18, text: '👑 RƯƠNG BOSS CUỐI 👑', life: 3, color: '#ffe07a' });
+    return l;
+  };
+  const loot = c.mine ? mineLoot() : c.omni ? omniLoot() : c.legend ? legendLoot() : c.house ? houseLoot() : c.rare ? {
     iron: rnd(3, 6),
     gold: rnd(1, 3),
     potion: rnd(1, 2),
@@ -5155,14 +5171,15 @@ function openChest(c = nearestChest(90)) {
   };
   if (c.omni) loot.dragonfossil = 1; // rương báu boss cuối luôn có Hoá Thạch Rồng (đặt làm trang trí)
   if (c.volc) { if (c.ice) loot.frostscroll = 1; else loot.firescroll = 1; } // Giấy Lửa: dâng cho Phù Thủy để học chiêu cuối Hỏa Long (volcano-boss.js)
-  if (!c.mine && Math.random() < (c.legend || c.rare ? 1 : c.house ? 0.4 : 0.25)) loot.emerald = c.legend ? rnd(3, 5) : c.rare ? rnd(2, 4) : 1; // ngọc lục bảo trong rương
+  if (!c.mine && !c.omni && Math.random() < (c.legend || c.rare ? 1 : c.house ? 0.4 : 0.25)) loot.emerald = c.legend ? rnd(3, 5) : c.rare ? rnd(2, 4) : 1; // ngọc lục bảo trong rương
   Object.entries(loot).forEach(([k, n], i) => {
     inv[k] += n;
-    if (SHOW_ITEM_NOTICES) floaters.push({ x: p.x, y: p.y - 12 - i * 18, text: '+' + n + ' ' + ITEMS[k].name.toLowerCase(), life: 1.2 });
+    if (SHOW_ITEM_NOTICES || c.omni) floaters.push({ x: p.x, y: p.y - 12 - i * 18, text: '+' + n + ' ' + ITEMS[k].name.toLowerCase(), life: c.omni ? 2.4 : 1.2, color: c.omni ? '#ffe07a' : undefined });
   });
   burst(p.x, p.y, c.legend ? '#ffb02e' : c.rare ? '#c9a2ff' : '#f2c14e', c.legend ? 36 : 16, c.legend ? 260 : 180);
-  if (c.legend) shake = Math.max(shake, 0.3);
-  say(c.mine ? 'Đã mở rương kho báu hầm mỏ!' : c.legend ? 'Đã mở rương Legendary của boss!' : c.rare ? 'Đã mở rương hiếm!' : c.house ? 'Đã mở rương trong nhà!' : 'Đã mở rương!');
+  if (c.omni) { burst(p.x, p.y - 20, '#7fe8ff', 40, 340, -120); burst(p.x, p.y - 20, '#ffffff', 24, 300, -160); }
+  if (c.legend) shake = Math.max(shake, c.omni ? 0.8 : 0.3);
+  say(c.mine ? 'Đã mở rương kho báu hầm mỏ!' : c.omni ? '👑 Đã mở Rương Báu Boss Cuối — nhận kim cương, giáp kim cương và nhiều báu vật!' : c.legend ? 'Đã mở rương Legendary của boss!' : c.rare ? 'Đã mở rương hiếm!' : c.house ? 'Đã mở rương trong nhà!' : 'Đã mở rương!');
 }
 
 // ---------- Zombie ----------
@@ -8959,7 +8976,10 @@ let placeOverride = null; // ô đặt lấy theo con trỏ chuột thay vì ô 
 // Ô biển (nước nông lội chậm hoặc nước sâu) ở mặt đất: không cho đặt vật phẩm
 function isSeaTile(tx, ty) { return layer === 0 && (getTile(tx, ty) === SEA || seaType(tx, ty) >= 2); }
 // ===== THUYỀN: chọn Thuyền rồi bấm chuột trái lên mặt nước để đặt thuyền; bấm E gần thuyền để lên, bấm E lần nữa để xuống =====
-const BT = { sheet: null, icon: null };
+const BT = { sheet: null, icon: null, duo: null };
+// Thuyền 2 người (co-op): sheet duo.webp = 7 cột x 5 hàng = 35 khung, mỗi khung 135x86, điểm neo (đáy thân thuyền) = (68, 71)
+const DUO_CW = 135, DUO_CH = 86, DUO_AX = 68, DUO_AY = 71, DUO_COLS = 7, DUO_N = 35;
+let boatDuo = false; // multiplayer.js bật khi thuyền đang chở đủ 2 người -> vẽ sprite 2 người thay cho sprite 1 người
 const BT_CW = 242, BT_CH = 172, BT_AX = 121, BT_AY = 120, BT_K = 0.5; // BT_K: tỉ lệ vẽ (nhỏ hơn trước: 0.75)
 const BT_ROWS = { move: [1, 8, 11], run: [4, 8, 14], idle: [2, 6, 5], hurt: [3, 6, 10] }; // [hàng, số khung, fps]
 const BOAT_SPEED = 1.35;
@@ -9008,6 +9028,14 @@ function smashBoatAt(wx, wy) {
   } else say('Đập thuyền (' + hit.hits + '/3)');
   return true;
 }
+// Rớt xuống nước: bọt nước tung lên + vệt sóng, rồi vẽ animation bơi (drawSwimmer)
+function splashIn(x, y) {
+  burst(x, y + 4, '#eaf8ff', 14, 90, 500);
+  burst(x, y + 6, '#7fc8ff', 8, 60, 400);
+  swimWake.push({ x: x, y: y + 6, t: gameTime });
+  swimWakeT = 0.3;
+  player.moving = false;
+}
 // Bấm E: đang trên thuyền thì lên bờ (thuyền ở lại), đang ở gần thuyền thì lên thuyền. Trả về true nếu đã xử lý.
 function useBoat() {
   if (layer !== 0) return false;
@@ -9021,10 +9049,17 @@ function useBoat() {
       const d = Math.hypot(c.x - player.x, c.y - player.y);
       if (d < bd) { bd = d; best = c; }
     }
-    if (!best) { say('Chưa có bờ gần đây để lên'); return true; }
+    const deep = seaType(cx, Math.floor((player.y + 6) / TILE)) >= 3;
     placedBoats.push({ x: player.x, y: player.y, flip: boatFlip }); // thuyền neo lại chỗ vừa đỗ
-    player.x = best.x; player.y = best.y;
     boating = false;
+    if (!best || deep) { // ngoài khơi (hoặc chưa có bờ gần): rớt xuống nước và bơi, thuyền trôi lại chỗ cũ
+      const nx = player.x + (boatFlip ? -34 : 34); // rớt sang bên cạnh thuyền (nếu chỗ đó là nước) để không đè lên thuyền
+      if (isWaterAt(nx, player.y + 6)) player.x = nx;
+      splashIn(player.x, player.y);
+      say('Bạn nhảy xuống nước và bơi! Lại gần thuyền bấm E để lên lại.');
+      return true;
+    }
+    player.x = best.x; player.y = best.y;
     say('Đã lên bờ');
     return true;
   }
@@ -9039,9 +9074,21 @@ function useBoat() {
 }
 function drawBoat(sx, sy) {
   const st = player.sinceHurt !== undefined && player.sinceHurt < 0.6 ? 'hurt' : player.moving ? (player.running ? 'run' : 'move') : 'idle';
+  if (player.faceX < 0) boatFlip = true; else if (player.faceX > 0) boatFlip = false;
+  if (boatDuo && BT.duo) { // thuyền chở 2 người: đứng yên = khung 0 (nhấp nhô nhẹ), di chuyển = chạy hết 35 khung chèo
+    const mvD = !!player.moving;
+    const fd = mvD ? Math.floor(gameTime * (player.running ? 16 : 11)) % DUO_N : 0;
+    const bobD = mvD ? 0 : Math.sin(gameTime * 2.2) * 1.2;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,30,60,0.18)'; ctx.beginPath(); ctx.ellipse(sx, sy + 9, 44, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.translate(sx, sy + 8 + bobD);
+    if (boatFlip) ctx.scale(-1, 1);
+    ctx.drawImage(BT.duo, (fd % DUO_COLS) * DUO_CW, Math.floor(fd / DUO_COLS) * DUO_CH, DUO_CW, DUO_CH, -DUO_AX, -DUO_AY, DUO_CW, DUO_CH);
+    ctx.restore();
+    return;
+  }
   const [row, n, fps] = BT_ROWS[st];
   const f = Math.floor(gameTime * fps) % n;
-  if (player.faceX < 0) boatFlip = true; else if (player.faceX > 0) boatFlip = false;
   const w = BT_CW * BT_K, h = BT_CH * BT_K;
   ctx.save();
   ctx.fillStyle = 'rgba(0,30,60,0.18)'; ctx.beginPath(); ctx.ellipse(sx, sy + 8, w * 0.34, 5, 0, 0, Math.PI * 2); ctx.fill();
@@ -10122,12 +10169,15 @@ function update(dt) {
   const acting = !ui && !sleeping && (keys['Space'] || mouse.down);
   if (acting && hitTimer <= 0) {
     const z = targetZombie(camX, camY); // zombie được ưu tiên hơn cây/đá
-    const sp = z || heldBow() ? null : targetSpider(camX, camY);
-    const an = z || sp ? null : targetAnimal(camX, camY);
+    const pv = !z && !heldBow() && window.PvP ? PvP.target(camX, camY) : null; // co-op: người chơi khác đứng trong tầm đánh
+    const sp = z || pv || heldBow() ? null : targetSpider(camX, camY);
+    const an = z || pv || sp ? null : targetAnimal(camX, camY);
     if (heldBow()) {
       shootArrow(camX, camY);
     } else if (z) {
       attackZombie(z);
+    } else if (pv) {
+      PvP.attack(pv);
     } else if (sp) {
       attackSpider(sp);
     } else if (an) {
@@ -10958,7 +11008,7 @@ function drawPlayerSprite(sx, sy, sheetSet) {
 
 // Thanh máu nhỏ trên đầu, chỉ hiện khi đã mất máu
 function drawHeadBar(sx, sy) {
-  if (player.hp >= MAX_HP && player.sinceHurt > 3) return;
+  if (!window.PVP_BAR && player.hp >= MAX_HP && player.sinceHurt > 3) return; // PVP_BAR: trong phòng co-op thanh máu luôn hiện trên đầu
   const w = 44, h = 6, x = sx - w / 2, y = sy - 56;
   ctx.fillStyle = '#000';
   ctx.fillRect(x - 1, y - 1, w + 2, h + 2);

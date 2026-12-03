@@ -82,3 +82,12 @@ html.touch #mob { display: block; }
 #mob-editbar .b { display: flex; gap: 8px; }
 #mob-editbar button { border-radius: 10px !important; padding: 10px 16px; font-size: 16px; background: #3b2a60; min-width: 76px; }
 #mob-editbar button.ok { background: #2f8f4e; border-color: #8be8a8; }
+
+/* ===== Ngắm phép: kéo từ nút Z/X/C/V ===== */
+#mob-aimfx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#mob-cancel { display: none; position: absolute; left: 50%; top: calc(64px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); width: calc(70px * var(--kb)); height: calc(70px * var(--kb)); border-radius: 50%; border: 2px solid rgba(255,255,255,.6); background: rgba(120,20,20,.55); color: #fff; font-size: calc(26px * var(--kb)); font-weight: 800; line-height: 1; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+#mob-cancel small { font-size: calc(11px * var(--kb)); font-weight: 600; margin-top: 2px; }
+#mob.aiming #mob-cancel { display: flex; }
+#mob-cancel.hot { background: rgba(230,40,40,.9); border-color: #fff; transform: translateX(-50%) scale(1.12); }
+#mob-spells button { width: calc(54px * var(--kb)); height: calc(54px * var(--kb)); font-size: calc(19px * var(--kb)); }
+#mob[data-edit] #mob-cancel, #mob[data-edit] #mob-aimfx { display: none !important; }

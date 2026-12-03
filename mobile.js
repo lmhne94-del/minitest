@@ -75,9 +75,11 @@
       <div id="mob-rot"><div>📱↻<br>Xoay ngang thiết bị để chơi<br><small>Rotate your device to landscape</small></div></div>
       <div class="mob-play">
         <div id="mob-aim"></div>
+        <canvas id="mob-aimfx"></canvas>
+        <div id="mob-cancel">✕<small>Hủy</small></div>
         <div id="mob-joy" data-tid="joy"><img id="mob-knob" src="assets/mobile/joy_knob.webp" alt="" draggable="false"></div>
         <div id="mob-spells">
-          <button data-hold="KeyZ" data-tid="spell-z">Z</button><button data-hold="KeyX" data-tid="spell-x">X</button><button data-hold="KeyC" data-tid="spell-c">C</button><button data-hold="KeyV" data-tid="spell-v">V</button>
+          <button data-spell="KeyZ" data-tid="spell-z">Z</button><button data-spell="KeyX" data-tid="spell-x">X</button><button data-spell="KeyC" data-tid="spell-c">C</button><button data-spell="KeyV" data-tid="spell-v">V</button>
         </div>
         <button id="mob-run" class="tog" data-tid="run">Chạy</button>
         <button id="mob-e" class="img" data-tap="KeyE" data-tid="use"><img src="assets/mobile/btn_use.webp" alt="E" draggable="false"></button>
@@ -157,6 +159,122 @@
       aim.style.display = show ? 'block' : 'none';
     }
     setInterval(updateAim, 50);
+
+    // ---------- Nút phép: chạm = tự ngắm, giữ + kéo = ngắm tay (hướng + khoảng cách), thả = tung chiêu ----------
+    // Kéo ngón tay tới nút ✕ Hủy rồi thả để huỷ. Phép quanh người (hồi máu, khiên...) tung ngay khi chạm.
+    const fx = $('#mob-aimfx'), fctx = fx.getContext('2d'), cancelEl = $('#mob-cancel');
+    const AIM_KEYWORDS = /chuột|trỏ|hướng|trước mặt|phía trước/i;
+    const DRAG_FULL = 90;   // kéo bao nhiêu px (CSS) thì đạt tầm tối đa
+    const TAP_SLOP = 14;    // kéo ít hơn mức này = coi như chạm (tự ngắm)
+    const DEFAULT_RANGE_TILES = 6;
+    let aiming = null;      // { code, btn, id, sx, sy, dx, dy, range, dragged, cancel }
+
+    function activeSkill(code) { // phép đang gắn với phím Z/X/C/V theo hệ đang bật
+      try {
+        const k = code.slice(3);
+        let el = null;
+        if (window.FireMagic && FireMagic.mode) el = 'fire';
+        else if (window.IceMagic && IceMagic.mode) el = 'ice';
+        else if (window.ArcaneMagic && ArcaneMagic.mode) el = 'arcane';
+        else if (window.ExtraMagic && ExtraMagic.mode) el = ExtraMagic.el;
+        return WITCH.skills.find((sk) => sk.key === k && (el ? sk.el === el : !sk.el)) || null;
+      } catch (e) { return null; }
+    }
+    const needsAim = (sk) => !!sk && AIM_KEYWORDS.test(sk.desc || '');
+    function rangePx(sk) {
+      const r = sk && sk.range;
+      if (!r) return DEFAULT_RANGE_TILES * TILE;
+      return r >= 60 ? r : r * TILE; // hệ Lửa / Băng ghi tầm bằng pixel, các hệ khác bằng ô
+    }
+    const camXY = () => ({ x: Math.floor(player.x - canvas.width / 2), y: Math.floor(player.y - canvas.height / 2) });
+
+    function nearestFoe(maxD) {
+      let best = null, bd = maxD;
+      const test = (m) => { if (!m || m.dead) return; const d = Math.hypot(m.x - player.x, m.y - player.y); if (d < bd) { bd = d; best = m; } };
+      try { zombies.forEach(test); } catch (e) { /* chưa có */ }
+      try { spiders.forEach(test); } catch (e) { /* chưa có */ }
+      return best;
+    }
+    // Điểm mặt đất (toạ độ thế giới) mà phép sẽ nhắm tới
+    function aimTarget(a) {
+      if (a.dragged) {
+        const len = Math.hypot(a.dx, a.dy) || 1, k = Math.min(1, len / DRAG_FULL) * a.range;
+        return { x: player.x + a.dx / len * k, y: player.y + a.dy / len * k };
+      }
+      const foe = nearestFoe(a.range * 1.1);
+      if (foe) return { x: foe.x, y: foe.y };
+      const fxd = player.faceX || 0, fyd = player.faceY || (fxd ? 0 : 1);
+      return { x: player.x + fxd * a.range * 0.6, y: player.y + fyd * a.range * 0.6 };
+    }
+    function pointMouseAt(t) { // đặt con trỏ sao cho aim() của các hệ phép trả về đúng điểm t
+      const c = camXY();
+      mouse.x = t.x - c.x; mouse.y = t.y - c.y - ARROW_H;
+    }
+    function overCancel(t) {
+      const r = cancelEl.getBoundingClientRect();
+      return t.clientX >= r.left && t.clientX <= r.right && t.clientY >= r.top && t.clientY <= r.bottom;
+    }
+    function drawAim() {
+      const W = innerWidth, H = innerHeight, dpr = devicePixelRatio || 1;
+      if (fx.width !== Math.round(W * dpr) || fx.height !== Math.round(H * dpr)) { fx.width = Math.round(W * dpr); fx.height = Math.round(H * dpr); }
+      fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      fctx.clearRect(0, 0, W, H);
+      if (!aiming) return;
+      let t;
+      try { t = aimTarget(aiming); pointMouseAt(t); } catch (e) { return; }
+      const z = window.MC_Z || 1, c = camXY();
+      const px = (player.x - c.x) / z, py = (player.y - c.y) / z;
+      const tx = (t.x - c.x) / z, ty = (t.y - c.y) / z, R = aiming.range / z;
+      const col = aiming.cancel ? '255,90,90' : '255,211,77';
+      // vòng tầm đánh
+      fctx.lineWidth = 2; fctx.setLineDash([8, 6]);
+      fctx.strokeStyle = 'rgba(' + col + ',.55)'; fctx.fillStyle = 'rgba(' + col + ',.07)';
+      fctx.beginPath(); fctx.arc(px, py, R, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
+      // đường ngắm + điểm rơi
+      fctx.setLineDash([]); fctx.lineWidth = 4; fctx.strokeStyle = 'rgba(' + col + ',.85)';
+      fctx.beginPath(); fctx.moveTo(px, py); fctx.lineTo(tx, ty); fctx.stroke();
+      fctx.fillStyle = 'rgba(' + col + ',.3)';
+      fctx.beginPath(); fctx.arc(tx, ty, Math.max(12, TILE * 0.6 / z), 0, Math.PI * 2); fctx.fill(); fctx.stroke();
+    }
+    function aimLoop() { drawAim(); if (aiming) requestAnimationFrame(aimLoop); }
+
+    function spellDown(b, e) {
+      e.preventDefault();
+      if (aiming) return;
+      const code = b.dataset.spell, t = e.changedTouches[0], sk = activeSkill(code);
+      b.classList.add('on');
+      if (!needsAim(sk)) { tap(code); return; } // phép quanh người / tự ngắm: tung ngay
+      aiming = { code, btn: b, id: t.identifier, sx: t.clientX, sy: t.clientY, dx: 0, dy: 0, range: rangePx(sk), dragged: false, cancel: false };
+      root.classList.add('aiming');
+      requestAnimationFrame(aimLoop);
+    }
+    function spellMove(e) {
+      if (!aiming) return;
+      const t = findTouch(e.changedTouches, aiming.id); if (!t) return;
+      e.preventDefault();
+      aiming.dx = t.clientX - aiming.sx; aiming.dy = t.clientY - aiming.sy;
+      if (Math.hypot(aiming.dx, aiming.dy) > TAP_SLOP) aiming.dragged = true;
+      aiming.cancel = overCancel(t);
+      cancelEl.classList.toggle('hot', aiming.cancel);
+    }
+    function spellUp(e) {
+      const a = aiming; if (!a) return;
+      const t = findTouch(e.changedTouches, a.id); if (!t) return;
+      e.preventDefault();
+      aiming = null;
+      a.btn.classList.remove('on'); root.classList.remove('aiming'); cancelEl.classList.remove('hot');
+      drawAim(); // xoá hình ngắm
+      if (a.cancel || e.type === 'touchcancel') return;
+      try { pointMouseAt(aimTarget(a)); } catch (err) { /* bỏ qua */ }
+      tap(a.code);
+    }
+    root.querySelectorAll('[data-spell]').forEach((b) => {
+      b.addEventListener('touchstart', (e) => spellDown(b, e), { passive: false });
+      b.addEventListener('touchend', (e) => { if (!aiming) b.classList.remove('on'); }, { passive: false });
+    });
+    addEventListener('touchmove', spellMove, { passive: false });
+    addEventListener('touchend', spellUp, { passive: false });
+    addEventListener('touchcancel', spellUp, { passive: false });
 
     // nút bật / tắt
     function bindToggle(el, fn) {
@@ -318,6 +436,7 @@
       root.className = s;
       if (!s.startsWith('play')) { // rời chế độ chơi: nhả hết phím đang giữ
         joyEnd(); running = false; $('#mob-run').classList.remove('on');
+        if (aiming) { aiming.btn.classList.remove('on'); aiming = null; root.classList.remove('aiming'); drawAim(); }
         for (const c of Array.from(down)) release(c);
       }
     }, 120);

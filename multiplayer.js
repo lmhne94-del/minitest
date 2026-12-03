@@ -309,39 +309,57 @@
   isSwimming = function () { return !seated && origIsSwimming(); }; // ngồi trong thuyền thì không vẽ kiểu bơi
   drawPlayer = function (camX, camY) {
     if (!role) return origDrawPlayer(camX, camY);
+    window.PVP_BAR = true; // thanh máu luôn hiện trên đầu (mình + người khác)
+    try { return drawPlayerCoop(camX, camY); } finally { window.PVP_BAR = false; }
+  };
+  function drawPlayerCoop(camX, camY) {
     const keys = ['x', 'y', 'faceX', 'faceY', 'moving', 'running', 'animTime', 'invuln', 'sinceHurt', 'hp'];
     const mine = {}; keys.forEach((k) => { mine[k] = player[k]; });
     const myAtk = attackAnim, mySwing = swingTool, myBoat = boating, myHoe = hoeSwing, myFlip = boatFlip;
     const myWater = waterSwing;
     const restore = () => { Object.assign(player, mine); waterSwing = myWater; attackAnim = myAtk; swingTool = mySwing; boating = myBoat; hoeSwing = myHoe; };
-    const drawRemote = (r, inBoat, sit) => {
+    const drawRemote = (r, inBoat, sit, duo) => {
       const sx = r.x - camX, sy = r.y - camY;
       if (sx < -80 || sy < -80 || sx > canvas.width + 80 || sy > canvas.height + 80) return;
       attackAnim = r.atk > 0 ? r.atk : 0; swingTool = r.sw || null; boating = inBoat; hoeSwing = null; waterSwing = null; // đòn đánh là của người kia, không phải của mình
-      Object.assign(player, { x: r.x, y: r.y, faceX: r.faceX, faceY: r.faceY, moving: r.moving, running: r.running, animTime: r.animTime, invuln: 0, sinceHurt: 99, hp: MAX_HP }); // hp = đầy để không vẽ thanh máu của mình lên đầu người khác
+      Object.assign(player, { x: r.x, y: r.y, faceX: r.faceX, faceY: r.faceY, moving: r.moving, running: r.running, animTime: r.animTime, invuln: 0, sinceHurt: 99, hp: typeof r.hp === 'number' ? Math.max(0, Math.min(MAX_HP, r.hp)) : MAX_HP }); // hp = đầy để không vẽ thanh máu của mình lên đầu người khác
       seated = sit;
       // người khác KHÔNG được vẽ bằng đồ của mình: tắt sprite cầm Sách Hệ, nón, dụng cụ trên tay, cung, giáp nguyên bộ + bộ đồ theo cấp dụng cụ
       const bhA = window.BookHold && BookHold.active, hw = hatWorn, bsa = bowSpriteActive, fst = fullSetTier, olv = outfitLevel;
       if (window.BookHold) BookHold.active = () => false;
       hatWorn = () => false; bowSpriteActive = () => false; fullSetTier = () => null; outfitLevel = () => 1;
+      boatDuo = !!duo;
       try { origDrawPlayer(camX, camY); } catch (e) { /* bỏ qua lỗi vẽ */ }
       finally {
+        boatDuo = false;
         if (window.BookHold) BookHold.active = bhA;
         hatWorn = hw; bowSpriteActive = bsa; fullSetTier = fst; outfitLevel = olv;
       }
       seated = false;
       drawName(sx, sy, r.name, sit ? 14 : 0);
+      if (duo && r.bp && r.bp !== myId()) { const q = remotes.get(r.bp); if (q) drawName(sx, sy, q.name, 14); } // tên hành khách trên thuyền đôi
     };
+    // Thuyền chở đủ 2 người: vẽ MỘT sprite thuyền đôi (duo.webp) tại chỗ người chèo, không vẽ riêng hành khách nữa
+    const rowerDuo = (id) => { const d = remotes.get(id); return !!(d && d.bt === 1 && d.layer === layer && d.bp); };
     // 1) hành khách: mình (nếu đang ngồi nhờ) + người khác
-    if (rideOf) { seated = true; boating = false; origDrawPlayer(camX, camY); seated = false; boating = myBoat; }
-    for (const r of remotes.values()) if (r.layer === layer && r.bt === 2) drawRemote(r, false, true);
+    if (rideOf && !rowerDuo(rideOf)) { seated = true; boating = false; origDrawPlayer(camX, camY); seated = false; boating = myBoat; }
+    for (const r of remotes.values()) {
+      if (r.layer !== layer || r.bt !== 2) continue;
+      if (r.bd === myId() ? myBoat : rowerDuo(r.bd)) continue; // đã nằm trong sprite thuyền đôi
+      drawRemote(r, false, true);
+    }
     restore();
     // 2) mình (đi bộ / đang chèo) rồi tới người khác + thuyền của họ
-    if (!rideOf) origDrawPlayer(camX, camY);
-    for (const r of remotes.values()) if (r.layer === layer && r.bt !== 2) drawRemote(r, r.bt === 1, false);
+    if (!rideOf) {
+      const myDuo = myBoat && !!myPassenger();
+      boatDuo = myDuo;
+      try { origDrawPlayer(camX, camY); } finally { boatDuo = false; }
+      if (myDuo) { const q = remotes.get(myPassenger()); if (q) drawName(player.x - camX, player.y - camY, q.name, 14); }
+    }
+    for (const r of remotes.values()) if (r.layer === layer && r.bt !== 2) drawRemote(r, r.bt === 1, false, r.bt === 1 && !!r.bp);
     if (ghostArrows.length) drawArrows(camX, camY, ghostArrows); // mũi tên của người khác bắn (chỉ để nhìn, sát thương do máy người bắn tính)
     restore(); boatFlip = myFlip;
-  };
+  }
 
   function drawName(sx, sy, name, lift = 0) {
     ctx.save();
@@ -367,7 +385,7 @@
     sendAcc += dt; timeAcc += dt;
     if (sendAcc >= 1 / SEND_HZ) {
       sendAcc = 0;
-      broadcast({ t: 'pos', x: Math.round(player.x), y: Math.round(player.y), fx: player.faceX, fy: player.faceY, m: player.moving ? 1 : 0, r: player.running ? 1 : 0, l: layer, n: myName, ax: aimNow().x, ay: aimNow().y, a: attackAnim > 0 ? 1 : 0, sw: attackAnim > 0 ? swingTool : null, bt: boating ? 1 : rideOf ? 2 : 0, bd: rideOf || 0, bp: boating ? myPassenger() : 0, hk: layer === 2 && houseCur && houseCur.obj ? (houseCur.obj.key || '') : '' });
+      broadcast({ t: 'pos', x: Math.round(player.x), y: Math.round(player.y), fx: player.faceX, fy: player.faceY, m: player.moving ? 1 : 0, r: player.running ? 1 : 0, l: layer, n: myName, ax: aimNow().x, ay: aimNow().y, hp: Math.round(player.hp), a: attackAnim > 0 ? 1 : 0, sw: attackAnim > 0 ? swingTool : null, bt: boating ? 1 : rideOf ? 2 : 0, bd: rideOf || 0, bp: boating ? myPassenger() : 0, hk: layer === 2 && houseCur && houseCur.obj ? (houseCur.obj.key || '') : '' });
     }
     mobAcc += dt;
     if (role === 'host' && mobAcc >= 0.15) {
@@ -571,8 +589,14 @@
         if (!r) { r = { x: msg.x, y: msg.y, animTime: 0, atk: 0 }; remotes.set(from, r); }
         if (msg.a && !(r.atk > 0)) r.atk = ATTACK_TIME; r.sw = msg.sw || null;
         if (msg.ax !== undefined) { r.ax = msg.ax; r.ay = msg.ay; }
+        if (typeof msg.hp === 'number') r.hp = msg.hp;
         Object.assign(r, { tx: msg.x, ty: msg.y, faceX: msg.fx, faceY: msg.fy, moving: !!msg.m, running: !!msg.r, layer: msg.l, name: msg.n || 'Khách', bt: msg.bt | 0, bd: msg.bd || 0, bp: msg.bp || 0, hk: msg.hk || '' });
         if (role === 'host') broadcast(msg, from); // gói tin chuyển tiếp mang id nguồn qua trường src
+        break;
+      }
+      case 'pvp': { // đòn đánh giữa người chơi: máy người bị đánh tự trừ máu (host chỉ chuyển tiếp)
+        if (msg.to === myId()) pvpHurt(msg);
+        else if (role === 'host') { const c = conns.get(msg.to); if (c && c.open) c.send(msg); }
         break;
       }
       case 'chat': onChat(from, msg); break;
@@ -888,32 +912,48 @@
   }
 
   // ---------- Chat: bấm T (máy tính) hoặc nút 💬 (điện thoại / iPad) để gõ, Enter gửi, Esc đóng ----------
+  // Khung chat nằm giữa phía trên màn hình. Lịch sử luôn hiện mờ; bấm T hoặc có tin mới
+  // thì hiện rõ 10 giây rồi mờ lại.
+  const CHAT_BRIGHT_MS = 10000, CHAT_MAX_LINES = 50;
   const chatCss = document.createElement('style');
   chatCss.textContent =
-    '#mp-chatlog{position:fixed;left:8px;bottom:110px;z-index:59;width:min(380px,60vw);pointer-events:none;font:14px "Segoe UI",Roboto,Arial,sans-serif;display:none}' +
-    '#mp-chatlog .l{margin:2px 0;padding:3px 8px;border-radius:6px;background:#000a;color:#fff;word-break:break-word;transition:opacity .6s}#mp-chatlog .l b{color:#ffd36b}#mp-chatlog .l.sys{color:#9fe870}' +
-    '#mp-chatlog.open .l{opacity:1!important}' +
-    '#mp-chatbox{position:fixed;left:8px;bottom:70px;z-index:61;width:min(380px,70vw);display:none;gap:6px}#mp-chatbox.open{display:flex}' +
+    '#mp-chat{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:59;width:min(440px,52vw);display:none;flex-direction:column;gap:6px;pointer-events:none;font:14px "Segoe UI",Roboto,Arial,sans-serif}' +
+    '#mp-chatlog{max-height:9.6em;overflow:hidden;padding:4px 6px;border-radius:8px;background:transparent;opacity:.4;transition:opacity .8s,background .8s;scrollbar-width:thin}' +
+    '#mp-chatlog .l{margin:1px 0;color:#fff;line-height:1.2em;text-shadow:0 1px 2px #000,0 0 3px #000;word-break:break-word}' +
+    '#mp-chatlog .l b{color:#ffd36b}#mp-chatlog .l.sys{color:#9fe870}' +
+    '#mp-chat.bright #mp-chatlog{opacity:1;background:#0008}' +
+    '#mp-chat.open #mp-chatlog{overflow-y:auto;pointer-events:auto;max-height:14.4em}' +
+    '#mp-chatbox{display:none;gap:6px;pointer-events:auto}#mp-chat.open #mp-chatbox{display:flex}' +
     '#mp-chatbox input{flex:1;min-width:0;padding:8px 10px;border-radius:8px;border:2px solid #e0a94a;background:#241046;color:#fff;font:16px "Segoe UI",Roboto,Arial,sans-serif;outline:none}' +
     '#mp-chatbox button{padding:0 14px;border-radius:8px;border:2px solid #e0a94a;background:#5a2aa0;color:#fff;font:600 15px "Segoe UI",Arial,sans-serif;cursor:pointer}' +
     '#mp-chatbtn{position:fixed;left:8px;top:45%;z-index:60;width:46px;height:46px;border-radius:50%;border:2px solid #e0a94a;background:#3a1a6bd9;color:#fff;font-size:22px;display:none;cursor:pointer;touch-action:manipulation}';
   document.head.appendChild(chatCss);
+  const chatWrap = document.createElement('div'); chatWrap.id = 'mp-chat';
   const chatLog = document.createElement('div'); chatLog.id = 'mp-chatlog';
   const chatBox = document.createElement('div'); chatBox.id = 'mp-chatbox';
   chatBox.innerHTML = '<input type="text" maxlength="120" placeholder="Nhập tin nhắn…" autocomplete="off" enterkeyhint="send"><button type="button">Gửi</button>';
+  chatWrap.append(chatLog, chatBox);
   const chatIn = chatBox.querySelector('input'), chatSend = chatBox.querySelector('button');
   const chatBtn = document.createElement('button'); chatBtn.id = 'mp-chatbtn'; chatBtn.textContent = '💬'; chatBtn.title = 'Chat';
-  document.body.append(chatLog, chatBox, chatBtn);
+  document.body.append(chatWrap, chatBtn);
   const isTouch = () => (window.matchMedia && matchMedia('(pointer:coarse)').matches) || 'ontouchstart' in window;
-  let chatOpen = false, lastChatSent = 0;
+  let chatOpen = false, lastChatSent = 0, brightTimer = 0;
+
+  // Hiện rõ khung chat trong 10 giây (đếm lại từ đầu mỗi lần gọi); đang gõ thì giữ rõ
+  function brightenChat() {
+    chatWrap.classList.add('bright');
+    clearTimeout(brightTimer);
+    brightTimer = setTimeout(() => { if (!chatOpen) chatWrap.classList.remove('bright'); }, CHAT_BRIGHT_MS);
+  }
+  function scrollChatToEnd() { chatLog.scrollTop = chatLog.scrollHeight; }
 
   function addChat(name, text, sys) {
     const d = document.createElement('div'); d.className = 'l' + (sys ? ' sys' : '');
     if (sys) d.textContent = text; else { const b = document.createElement('b'); b.textContent = name + ': '; d.append(b, document.createTextNode(text)); }
-    chatLog.appendChild(d); chatLog.style.display = 'block';
-    while (chatLog.children.length > 40) chatLog.firstChild.remove();
-    setTimeout(() => { d.style.opacity = '0'; }, 9000);
-    setTimeout(() => { d.remove(); if (!chatLog.children.length && !chatOpen) chatLog.style.display = 'none'; }, 9800);
+    chatLog.appendChild(d);
+    while (chatLog.children.length > CHAT_MAX_LINES) chatLog.firstChild.remove();
+    scrollChatToEnd();
+    brightenChat();
   }
   function onChat(from, msg) {
     const text = String(msg.m || '').slice(0, 120); if (!text) return;
@@ -925,14 +965,16 @@
     if (!role || chatOpen) return;
     chatOpen = true; window.CHEAT_OPEN = true;
     try { for (const k in keys) keys[k] = false; } catch (e) { /* bỏ qua */ }
-    chatBox.classList.add('open'); chatLog.classList.add('open'); chatLog.style.display = 'block';
+    chatWrap.classList.add('open', 'bright'); clearTimeout(brightTimer);
+    scrollChatToEnd();
     setTimeout(() => chatIn.focus(), 0);
   }
   function closeChat() {
     if (!chatOpen) return;
     chatOpen = false; window.CHEAT_OPEN = false;
-    chatIn.value = ''; chatIn.blur(); chatBox.classList.remove('open'); chatLog.classList.remove('open');
-    if (!chatLog.children.length) chatLog.style.display = 'none';
+    chatIn.value = ''; chatIn.blur(); chatWrap.classList.remove('open');
+    scrollChatToEnd();
+    brightenChat(); // đóng ô gõ: vẫn rõ thêm 10 giây rồi mờ lại
   }
   function submitChat() {
     const text = chatIn.value.trim().slice(0, 120);
@@ -957,8 +999,9 @@
     if (window.CHEAT_OPEN || (typeof deathScreen !== 'undefined' && deathScreen) || (typeof ui !== 'undefined' && ui)) return;
     e.preventDefault(); openChat();
   });
-  // Nút 💬 chỉ hiện trên thiết bị cảm ứng khi đang ở trong phòng
+  // Khung chat chỉ hiện khi đang ở trong phòng; nút 💬 chỉ hiện trên thiết bị cảm ứng
   setInterval(() => {
+    chatWrap.style.display = role ? 'flex' : 'none';
     chatBtn.style.display = role && isTouch() ? 'block' : 'none';
     if (!role && chatOpen) closeChat();
   }, 800);
@@ -995,7 +1038,14 @@
   function stopRiding() { rideOf = null; prevSeat = null; }
   function landPassenger(msg) {
     const s = shoreSpot();
-    if (!s) { say('Chưa có bờ gần đây để lên'); return; }
+    const deep = seaType(Math.floor(player.x / TILE), Math.floor((player.y + 6) / TILE)) >= 3;
+    if (!s || deep) { // ngoài khơi: rớt xuống nước và bơi (thuyền vẫn do người chèo điều khiển)
+      stopRiding();
+      if (!isWaterAt(player.x, player.y) && lastBoat) { player.x = lastBoat.x; player.y = lastBoat.y; }
+      splashIn(player.x, player.y);
+      say('Bạn nhảy xuống nước và bơi! Lại gần thuyền bấm E để ngồi lại.');
+      return;
+    }
     stopRiding(); player.x = s.x; player.y = s.y; say(msg);
   }
 
@@ -1318,6 +1368,42 @@
     }
     if (role === 'host' && from) broadcast(msg, from);
   }
+
+  // ---------- PvP: hai người chơi đánh nhau được ----------
+  const PVP_MAX_DMG = 11, PVP_DMG_MUL = 1; // chặn sát thương tối đa 1 đòn (chế độ sáng tạo đánh 9999 không giết ngay); chỉnh PVP_DMG_MUL để đổi độ đau
+  function pvpHurt(msg) {
+    if (deathScreen || player.hp <= 0) return;
+    const d = Math.max(1, Math.min(PVP_MAX_DMG, Math.round(+msg.d || 1)));
+    const before = player.hp;
+    hurt(d);
+    if (player.hp < before && player.hp > 0) player.invuln = Math.min(player.invuln, 0.35); // chỉ miễn thương ngắn để đánh liên tục được
+    if (player.hp < before) say((msg.f || 'Người chơi') + ' đánh bạn -' + (before - player.hp));
+  }
+  window.PvP = {
+    target(camX, camY) {
+      if (!role || deathScreen || ui || player.hp <= 0) return null;
+      const mx = mouse.x + camX, my = mouse.y + camY;
+      let best = null, bd = 1e9;
+      for (const [id, r] of remotes) {
+        if (r.layer !== layer || r.bt === 2 || !(r.hp > 0 || r.hp === undefined)) continue;
+        const dp = Math.hypot(r.x - player.x, r.y - player.y);
+        if (dp > REACH - 10) continue;
+        if (keys['Space']) { if ((r.x - player.x) * player.faceX + (r.y - player.y) * player.faceY <= 0) continue; }
+        else if (Math.abs(mx - r.x) > 26 || my < r.y - 68 || my > r.y + 14) continue;
+        if (dp < bd) { bd = dp; best = { id, r }; }
+      }
+      return best;
+    },
+    attack(t) {
+      const r = t.r, dx = r.x - player.x, dy = r.y - player.y;
+      if (Math.abs(dx) > Math.abs(dy)) { player.faceX = Math.sign(dx); player.faceY = 0; } else { player.faceX = 0; player.faceY = Math.sign(dy) || 1; }
+      const d = Math.max(1, Math.min(PVP_MAX_DMG, Math.round(swingWeapon(r.x, r.y + 4) * PVP_DMG_MUL)));
+      const m = { t: 'pvp', to: t.id, d, f: myName };
+      if (role === 'host') { const c = conns.get(t.id); if (c && c.open) c.send(m); } else send(m); // khách gửi cho host, host chuyển tới người bị đánh
+      floaters.push({ x: r.x, y: r.y - 60, text: '-' + d, life: 1, color: '#ffd24d' });
+      burst(r.x, r.y - 20, '#e74c3c', 8, 120);
+    },
+  };
 
   window.Coop = { host, join, stop, setName: (n) => { myName = (n || '').trim() || 'Người chơi'; }, canCheat: () => !role || (role === 'host' && cheatsOn), role: () => role, riding: () => !!rideOf, houseBusy: (key) => !!role && !!key && [...remotes.values()].some((r) => r.layer === 2 && r.hk === key), nearAnyone: (x, y, d) => role === 'host' && [...remotes.values()].some((r) => r.layer === 0 && Math.hypot(r.x - x, r.y - y) <= d), _dbg: { conns, remotes, setCheats: (v) => { cheatsOn = v; }, onData, setRole: (r) => { role = r; }, mobSnapshot } };
 })();

@@ -112,7 +112,63 @@
   let lastMobs = 0;
   const origUpdateZ = updateZombies, origUpdateA = updateAnimals;
   const smooth = (o, dt) => { const k = Math.min(1, dt * 10); o.x += (o.tx - o.x) * k; o.y += (o.ty - o.y) * k; };
+  // Host: survival.js chỉ sinh / giữ zombie quanh NGƯỜI CHƠI HOST (xa host quá Z_FREEZE_DIST là đứng im rồi bị xoá).
+  // Khách vào lại phòng / đứng xa host thì không có zombie nào để thấy. Ở đây host sinh + chạy zombie quanh cả khách.
+  let zSpawnAcc = 0, pruneAcc = 0;
+  const liveGuests = () => { const a = []; for (const r of remotes.values()) if (r.layer === 0 && !(r.hp <= 0)) a.push(r); return a; };
+  const nearestD = (x, y, list) => { let d = Infinity; for (const r of list) d = Math.min(d, Math.hypot(r.x - x, r.y - y)); return d; };
+  function hostGuestZombies(dt) {
+    const now = performance.now();
+    pruneAcc += dt;
+    if (pruneAcc >= 1) { // khách đã tắt tab nhưng kết nối chưa kịp đóng: bỏ "bóng ma" để zombie không đuổi theo nó
+      pruneAcc = 0;
+      for (const [id, r] of remotes) { if (!r._seen) r._seen = now; else if (now - r._seen > 8000) remotes.delete(id); }
+    }
+    const gs = liveGuests();
+    const held = [];
+    if (gs.length) {
+      for (let i = zombies.length - 1; i >= 0; i--) {
+        const z = zombies[i];
+        if (z.boss || z.plant || z.guard || z.final || z.mine || z.volc) continue;
+        if (Math.hypot(z.x - player.x, z.y - player.y) <= Z_FREEZE_DIST) continue; // gần host: để survival.js lo
+        if (nearestD(z.x, z.y, gs) > Z_FREEZE_DIST + 300) continue;               // xa tất cả: để survival.js xoá
+        zombies.splice(i, 1); held.push(z);
+      }
+      // sinh zombie hoang quanh từng khách (survival.js chỉ sinh quanh host)
+      zSpawnAcc -= dt;
+      if (zSpawnAcc <= 0) {
+        zSpawnAcc = 1.8 + Math.random() * 2.2;
+        const dark = darkness() / 0.72;
+        let cap = Math.round(dark * (BALANCE.zombie.capBase + Math.min(world.day, BALANCE.zombie.capMaxDays) * BALANCE.zombie.capPerDay));
+        if (world.rain.intensity > 0.3) cap = Math.max(cap, world.rain.storm ? WEATHER.zombieCapStorm : WEATHER.zombieCapRain);
+        for (const r of gs) {
+          let n = 0;
+          for (const z of zombies) if (!z.guard && !z.dead && !z.plant && !z.boss && Math.hypot(z.x - r.x, z.y - r.y) < 1100) n++;
+          for (const z of held) if (!z.dead && Math.hypot(z.x - r.x, z.y - r.y) < 1100) n++;
+          if (n >= cap) continue;
+          for (let k = 0; k < 25; k++) {
+            const a = Math.random() * Math.PI * 2, d = 520 + Math.random() * 140;
+            const x = r.x + Math.cos(a) * d, y = r.y + Math.sin(a) * d;
+            if (collides(x, y, 12)) continue;
+            held.push(createZombie(randomZombieType(), x, y)); // createZombie tự push vào zombies: rút ra để chạy ở nhánh held bên dưới
+            zombies.pop();
+            break;
+          }
+        }
+      }
+    }
+    try { origUpdateZ(dt); }
+    finally {
+      for (const z of held) {
+        if (z.dead) { z.deadT += dt; if (z.deadT > 2.2) continue; }
+        else { try { updateZombie(z, dt); } catch (e) { /* bỏ qua */ } }
+        zombies.push(z);
+      }
+    }
+  }
+
   updateZombies = function (dt) {
+    if (role === 'host' && layer === 0) return hostGuestZombies(dt);
     if (!mobsFresh()) return origUpdateZ(dt);
     for (const z of zombies) {
       if (!z._rid) continue;
@@ -262,6 +318,8 @@
     if (layer !== ly) return;
     if (ly !== 0) { applyBosses(msg.b || []); return; } // hang mỏ / đấu trường: chỉ có boss
     lastMobs = performance.now();
+    // zombie hoang tự sinh ở máy khách trong lúc chờ gói đầu tiên (vào lại phòng): bỏ, chỉ dùng bản của host
+    for (let i = zombies.length - 1; i >= 0; i--) { const q = zombies[i]; if (!q._rid && !q.guard && !q.boss && !q.plant) zombies.splice(i, 1); }
     const seenZ = new Set(), seenA = new Set();
     const curZ = new Map(zombies.filter((z) => z._rid).map((z) => [z._rid, z]));
     for (const [id, type, x, y, hp, mh, face, dead, deadT, hurtT, mv, run, ag, atk] of msg.z) {
@@ -587,6 +645,7 @@
       case 'pos': {
         let r = remotes.get(from);
         if (!r) { r = { x: msg.x, y: msg.y, animTime: 0, atk: 0 }; remotes.set(from, r); }
+        r._seen = performance.now();
         if (msg.a && !(r.atk > 0)) r.atk = ATTACK_TIME; r.sw = msg.sw || null;
         if (msg.ax !== undefined) { r.ax = msg.ax; r.ay = msg.ay; }
         if (typeof msg.hp === 'number') r.hp = msg.hp;

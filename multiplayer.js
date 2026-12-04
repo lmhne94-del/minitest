@@ -821,11 +821,18 @@
         (role === 'host' && !x.host ? '<button class="mp-k' + (askKick === x.id ? ' ask' : '') + '" data-kick="' + esc(x.id) + '">' + (askKick === x.id ? 'Chắc chưa?' : 'Kick') + '</button>' : '') + '</div>';
     }
     h += '<div id="mp-status">' + esc(statusText) + '</div>';
+    if (role && window.Friends) { // mời bạn bè online vào phòng, không cần nhập mã
+      const fl = window.Friends.onlineList();
+      h += '<div class="mp-h" style="margin-top:10px"><b style="font-size:14px">Mời bạn bè</b></div>' + (fl.length
+        ? fl.map((f) => '<div class="mp-row"><span class="mp-n">' + esc(f.name) + '</span><button class="mp-k" style="background:#2a7a3a;border-color:#4c4" data-finv="' + esc(f.code) + '">Mời</button></div>').join('')
+        : '<div class="mp-empty">Chưa có bạn bè nào online.</div>');
+    }
     if (role) h += '<button class="mp-leave" data-leave="1">Rời phòng</button>';
     panel.innerHTML = h;
   }
   panel.addEventListener('click', (e) => {
-    const k = e.target.closest('[data-kick]'), lv = e.target.closest('[data-leave]');
+    const k = e.target.closest('[data-kick]'), lv = e.target.closest('[data-leave]'), fi = e.target.closest('[data-finv]');
+    if (fi) { setStatus(window.Friends ? window.Friends.invite(fi.dataset.finv) : ''); return; }
     if (k) {
       const id = k.dataset.kick;
       if (askKick === id && performance.now() - askT < 3000) { askKick = null; kick(id); }
@@ -854,7 +861,9 @@
   }
 
   // Chủ phòng: mỗi 2 giây đo ping từng khách và gửi danh sách (tên + ping) cho mọi người
+  let lastPub = '';
   setInterval(() => {
+    const cur = window.Coop ? window.Coop.room() : ''; if (cur !== lastPub) { lastPub = cur; if (window.Friends) window.Friends.presence(); } // báo bạn bè khi mở / rời phòng
     if (role === 'host') {
       const now = performance.now();
       for (const c of conns.values()) if (c.open) c.send({ t: 'ping', ts: now });
@@ -1464,5 +1473,5 @@
     },
   };
 
-  window.Coop = { host, join, stop, setName: (n) => { myName = (n || '').trim() || 'Người chơi'; }, canCheat: () => !role || (role === 'host' && cheatsOn), role: () => role, riding: () => !!rideOf, houseBusy: (key) => !!role && !!key && [...remotes.values()].some((r) => r.layer === 2 && r.hk === key), nearAnyone: (x, y, d) => role === 'host' && [...remotes.values()].some((r) => r.layer === 0 && Math.hypot(r.x - x, r.y - y) <= d), _dbg: { conns, remotes, setCheats: (v) => { cheatsOn = v; }, onData, setRole: (r) => { role = r; }, mobSnapshot } };
+  window.Coop = { host, join, stop, room: () => (role && (role === 'host' ? peer && peer.open : conns.size > 0) ? roomCode : ''), setName: (n) => { myName = (n || '').trim() || 'Người chơi'; }, canCheat: () => !role || (role === 'host' && cheatsOn), role: () => role, riding: () => !!rideOf, houseBusy: (key) => !!role && !!key && [...remotes.values()].some((r) => r.layer === 2 && r.hk === key), nearAnyone: (x, y, d) => role === 'host' && [...remotes.values()].some((r) => r.layer === 0 && Math.hypot(r.x - x, r.y - y) <= d), _dbg: { conns, remotes, setCheats: (v) => { cheatsOn = v; }, onData, setRole: (r) => { role = r; }, mobSnapshot } };
 })();

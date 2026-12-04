@@ -320,3 +320,8 @@
 .mx-w{margin:4px 0;padding:8px 18px}
 .mc-mxbox.pick .mc-note{display:none}
 .mx-me{font:600 26px "Segoe UI",Arial,sans-serif;color:#d9c6ff;text-align:left;margin-bottom:4px}.mx-me b{color:#ffd36b}
+
+.fr-msg{min-height:26px;margin:-8px 0 10px;font-size:20px;color:#ffb3b3}.fr-msg:empty{display:none}
+.fr-sec{margin:14px 0 4px;font-size:20px;color:#ffd36b;letter-spacing:1px}
+.fr-dot.on{background:#6fdc4a;box-shadow:0 0 8px #6fdc4a}.fr-dot.wait{background:#e0a94a}
+.fr-row .mc-act{white-space:nowrap}

@@ -1110,42 +1110,251 @@
     };
   }
 
-  // ----- Bạn bè (lưu theo tài khoản; chưa có máy chủ nên chưa hiện trạng thái online thật) -----
-  const FRIEND_MAX = 50;
-  if (!Array.isArray(store.friends)) store.friends = [];
+  // ----- Bạn bè: kết bạn bằng lời mời (cần người kia chấp nhận), thấy online, mời / vào phòng không cần nhập mã -----
+  // Không có máy chủ riêng: mỗi tài khoản khi mở game sẽ "báo danh" trên PeerJS cloud bằng id mcraft-acc-<ID 5 số>.
+  // Nhập ID mà kết nối không tới được (sai ID hoặc người đó không mở game) => báo "không tìm thấy" và KHÔNG thêm.
+  const FRIEND_MAX = 50, FR_PREFIX = 'mcraft-acc-', FR_PEER_CDN = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+  ['friends', 'frIn', 'frOut'].forEach((k) => { if (!Array.isArray(store[k])) store[k] = []; });
+  // friends: [{code,name,added}] · frIn: lời mời nhận được [{code,name,ts}] · frOut: lời mời đã gửi, chờ chấp nhận [{code,ts}]
+  let fpeer = null, fReady = false, fLoading = false, polling = false;
+  const fconns = new Map();   // code -> DataConnection đang mở
+  const fstate = new Map();   // code -> { name, room } của bạn đang online
+  const fwait = new Map();    // peerId -> [hàm] chờ kết quả "peer-unavailable"
+  const frName = () => coopName();
+  const curRoom = () => (window.Coop && window.Coop.room ? window.Coop.room() : '');
+  const isFriend = (code) => store.friends.some((f) => f.code === code);
+  const friendOf = (code) => store.friends.find((f) => f.code === code);
+  const cleanName = (n) => String(n || '').replace(/[<>]/g, '').slice(0, 16);
+
+  function fBadge() { const n = store.frIn.length; friendBtn.textContent = '👥 Bạn bè' + (n ? ' (' + n + ')' : ''); }
+  let frDraw = null; // hàm vẽ lại cửa sổ Bạn bè nếu đang mở
+  function fRefresh() { fBadge(); if (frDraw && modal.classList.contains('on') && panel.querySelector('#fr-list')) frDraw(); else frDraw = null; }
+  function addFriend(code, name) {
+    if (isFriend(code)) return true;
+    if (store.friends.length >= FRIEND_MAX) return false;
+    store.friends.push({ code, name: cleanName(name) || 'Người chơi #' + code, added: Date.now() });
+    return true;
+  }
+
+  function fLoad() {
+    return new Promise((res, rej) => {
+      if (window.Peer) return res();
+      const s = document.createElement('script'); s.src = FR_PEER_CDN; s.onload = res; s.onerror = () => rej(new Error('peerjs'));
+      document.head.appendChild(s);
+    });
+  }
+  async function fStart() {
+    if (fpeer || fLoading) return;
+    fLoading = true;
+    try { await fLoad(); } catch (e) { fLoading = false; return; }
+    fLoading = false;
+    if (fpeer) return;
+    const p = new Peer(FR_PREFIX + store.accountId); fpeer = p;
+    p.on('open', () => { fReady = true; fPoll(); });
+    p.on('connection', fWire);
+    p.on('disconnected', () => { fReady = false; try { p.reconnect(); } catch (e) { /* bỏ qua */ } });
+    p.on('error', (e) => {
+      if (e.type === 'peer-unavailable') {
+        const m = /(mcraft-acc-\d{5})/.exec(e.message || ''); const a = m && fwait.get(m[1]);
+        if (a) { fwait.delete(m[1]); a.slice().forEach((f) => f(null)); }
+        return;
+      }
+      if (e.type === 'unavailable-id' || e.type === 'browser-incompatible' || e.type === 'invalid-id') { // id còn kẹt từ lần tải trước (hoặc tab khác cùng tài khoản): thử lại sau
+        fReady = false; try { p.destroy(); } catch (e2) { /* bỏ qua */ } if (fpeer === p) fpeer = null; setTimeout(fStart, 8000);
+      }
+    });
+    p.on('close', () => { fReady = false; if (fpeer === p) fpeer = null; });
+  }
+
+  // Tìm tài khoản theo ID: trả về kết nối đang mở, hoặc null nếu không tới được
+  function fProbe(code) {
+    const ex = fconns.get(code); if (ex && ex.open) return Promise.resolve(ex);
+    if (!fpeer || !fReady) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const id = FR_PREFIX + code; let done = false, t = 0;
+      const fin = (v) => {
+        if (done) return; done = true; clearTimeout(t);
+        const a = fwait.get(id); if (a) { const i = a.indexOf(fin); if (i >= 0) a.splice(i, 1); if (!a.length) fwait.delete(id); }
+        resolve(v);
+      };
+      t = setTimeout(() => fin(null), 9000);
+      if (!fwait.has(id)) fwait.set(id, []); fwait.get(id).push(fin);
+      let c; try { c = fpeer.connect(id, { reliable: true }); } catch (e) { return fin(null); }
+      c.on('open', () => { fAttach(c, code); fin(c); });
+      c.on('error', () => fin(null));
+    });
+  }
+  function fAttach(c, code) {
+    fconns.set(code, c);
+    c.on('data', (m) => fOnData(code, c, m));
+    c.on('close', () => { if (fconns.get(code) === c) { fconns.delete(code); fstate.delete(code); fRefresh(); } });
+    c.on('error', () => { if (fconns.get(code) === c) { fconns.delete(code); fstate.delete(code); fRefresh(); } });
+  }
+  function fWire(c) { // có người kết nối tới mình
+    const code = String(c.peer || '').slice(FR_PREFIX.length);
+    if (!/^\d{5}$/.test(code) || code === store.accountId) { try { c.close(); } catch (e) { /* bỏ qua */ } return; }
+    c.on('open', () => fAttach(c, code));
+  }
+  const fSend = (c, m) => { try { if (c && c.open) c.send(m); } catch (e) { /* bỏ qua */ } };
+  const fTell = (code, m) => { fProbe(code).then((c) => { if (c) fSend(c, m); }); }; // gửi tin cho 1 tài khoản (nếu tới được)
+
+  function fOnData(code, c, m) {
+    if (!m || typeof m !== 'object') return;
+    const nm = cleanName(m.name);
+    switch (m.t) {
+      case 'req': { // lời mời kết bạn
+        if (isFriend(code)) { fSend(c, { t: 'acc', name: frName() }); break; }
+        const oi = store.frOut.findIndex((o) => o.code === code);
+        if (oi >= 0) { // hai bên cùng gửi cho nhau => thành bạn luôn
+          store.frOut.splice(oi, 1);
+          if (addFriend(code, nm)) { fSend(c, { t: 'acc', name: frName() }); say('Đã kết bạn với ' + (nm || code)); }
+          saveStore(); fRefresh(); break;
+        }
+        const r = store.frIn.find((x) => x.code === code);
+        if (r) { if (nm) r.name = nm; }
+        else if (store.frIn.length < FRIEND_MAX) { store.frIn.push({ code, name: nm || 'Người chơi #' + code, ts: Date.now() }); say((nm || code) + ' gửi lời mời kết bạn'); }
+        saveStore(); fRefresh(); break;
+      }
+      case 'acc': { // họ chấp nhận lời mời của mình
+        const oi = store.frOut.findIndex((o) => o.code === code);
+        if (oi >= 0) { store.frOut.splice(oi, 1); if (addFriend(code, nm)) say((nm || code) + ' đã chấp nhận kết bạn'); saveStore(); fRefresh(); }
+        break;
+      }
+      case 'dec': { const oi = store.frOut.findIndex((o) => o.code === code); if (oi >= 0) { store.frOut.splice(oi, 1); saveStore(); fRefresh(); } break; }
+      case 'cxl': { const i = store.frIn.findIndex((x) => x.code === code); if (i >= 0) { store.frIn.splice(i, 1); saveStore(); fRefresh(); } break; }
+      case 'rm': { const i = store.friends.findIndex((f) => f.code === code); if (i >= 0) { store.friends.splice(i, 1); fstate.delete(code); saveStore(); fRefresh(); } break; }
+      case 'hi': case 'ho': { // báo danh / cập nhật trạng thái (hi cần trả lời ho; ho thì không)
+        if (!isFriend(code)) {
+          const oi = store.frOut.findIndex((o) => o.code === code);
+          if (oi >= 0) { store.frOut.splice(oi, 1); addFriend(code, nm); saveStore(); say((nm || code) + ' đã chấp nhận kết bạn'); } // họ đã nhận bạn mà tin 'acc' bị lỡ
+          else if (m.t === 'hi' && !store.frIn.some((x) => x.code === code)) { fSend(c, { t: 'rm' }); break; } // họ vẫn giữ mình trong danh sách mà mình không có họ
+          else break;
+        }
+        const f = friendOf(code); if (f && nm) f.name = nm;
+        fstate.set(code, { name: nm || (f && f.name) || code, room: /^[A-Z0-9]{5}$/.test(m.room || '') ? m.room : '' });
+        if (m.t === 'hi') fSend(c, { t: 'ho', name: frName(), room: curRoom() });
+        fRefresh(); break;
+      }
+      case 'inv': { // lời mời vào phòng (chỉ nhận từ bạn bè)
+        if (!isFriend(code) || !/^[A-Z0-9]{5}$/.test(m.room || '')) break;
+        fShowInvite(code, nm || (friendOf(code) || {}).name || code, m.room); break;
+      }
+    }
+  }
+
+  // Quét định kỳ: nối lại với bạn bè, báo danh, gửi lại lời mời chưa được trả lời
+  async function fPoll() {
+    if (polling) return; polling = true;
+    try {
+      const now = Date.now(), n0 = store.frOut.length;
+      store.frOut = store.frOut.filter((o) => now - o.ts < 7 * 864e5); if (store.frOut.length !== n0) { saveStore(); fRefresh(); }
+      if (!fReady) return;
+      for (const f of store.friends.slice()) { const c = await fProbe(f.code); if (c) fSend(c, { t: 'hi', name: frName(), room: curRoom() }); }
+      for (const o of store.frOut.slice()) { const c = await fProbe(o.code); if (c) fSend(c, { t: 'req', name: frName() }); }
+    } finally { polling = false; fRefresh(); }
+  }
+  setInterval(() => { if (!fpeer) fStart(); else fPoll(); }, 20000);
+  function fPresence() { for (const [code, c] of fconns) if (c.open && isFriend(code)) fSend(c, { t: 'ho', name: frName(), room: curRoom() }); }
+
+  // Popup mời vào phòng (hiện cả trong menu lẫn khi đang chơi)
+  const fcss = document.createElement('style');
+  fcss.textContent = '#fr-invbox{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:3000;display:flex;flex-direction:column;gap:8px;align-items:center}' +
+    '.fr-inv{display:flex;align-items:center;gap:12px;padding:10px 16px;border-radius:14px;border:2px solid #e0a94a;background:linear-gradient(#3a1a6bf5,#241046f5);color:#f3e8ff;font:600 16px "Segoe UI",Arial,sans-serif;box-shadow:0 0 22px #000a}' +
+    '.fr-inv b{color:#ffd36b}.fr-inv button{padding:6px 16px;border-radius:9px;border:2px solid #e0a94a;background:#2a7a3a;color:#fff;font:600 15px "Segoe UI",Arial,sans-serif;cursor:pointer}.fr-inv button.no{background:#6b2230}';
+  document.head.appendChild(fcss);
+  function fShowInvite(code, name, room) {
+    let box = document.getElementById('fr-invbox');
+    if (!box) { box = document.createElement('div'); box.id = 'fr-invbox'; document.body.appendChild(box); }
+    box.querySelectorAll('[data-inv="' + code + '"]').forEach((n) => n.remove());
+    const el = document.createElement('div'); el.className = 'fr-inv'; el.dataset.inv = code;
+    el.innerHTML = '<span><b>' + esc(name) + '</b> mời bạn vào phòng</span><button class="yes">Vào</button><button class="no">Từ chối</button>';
+    const close = () => { el.remove(); };
+    el.querySelector('.yes').onclick = () => { close(); fJoinFriendRoom(room, name); };
+    el.querySelector('.no').onclick = close;
+    box.appendChild(el); setTimeout(close, 60000);
+  }
+  function fJoinFriendRoom(room, name) {
+    const go = () => { try { if (window.GAME_RUNNING) saveGame(); } catch (e) { /* bỏ qua */ } joinRoom(room); };
+    if (window.Coop && window.Coop.role && window.Coop.role()) ask('Rời phòng hiện tại để vào phòng của ' + name + '?', go, { ok: 'Vào phòng' }); else go();
+  }
+  window.Friends = {
+    onlineList: () => store.friends.filter((f) => fstate.has(f.code)).map((f) => ({ code: f.code, name: f.name })),
+    invite(code) {
+      const room = curRoom(), c = fconns.get(code);
+      if (!room) return 'Bạn chưa ở trong phòng nào'; if (!c || !c.open) return 'Bạn này vừa ngoại tuyến';
+      fSend(c, { t: 'inv', name: frName(), room }); return 'Đã mời ' + ((friendOf(code) || {}).name || code);
+    },
+    presence: fPresence,
+  };
+
   function showFriends() {
     const p = openModal('<h2>Bạn bè</h2>' +
       '<div class="fr-me">ID của bạn: <b id="fr-code">' + store.accountId + '</b> <button class="mc-act" id="fr-copy">Sao chép</button></div>' +
-      '<div class="fr-add"><input id="fr-in" maxlength="5" placeholder="Nhập ID bạn bè (5 số)" autocomplete="off"><button class="mc-act" id="fr-addbtn">Thêm</button></div>' +
+      '<div class="fr-add"><input id="fr-in" maxlength="5" placeholder="Nhập ID bạn bè (5 số)" autocomplete="off"><button class="mc-act" id="fr-addbtn">Gửi lời mời</button></div>' +
+      '<div class="fr-msg" id="fr-msg"></div>' +
       '<div id="fr-list"></div>' +
-      '<div class="mc-note">Trạng thái online và mời chơi cùng sẽ có khi ra mắt chế độ nhiều người chơi.</div>');
+      '<div class="mc-note">Cả hai cần đang mở game để tìm thấy nhau. Bạn bè online sẽ hiện nút "Vào phòng" khi họ đang mở phòng, hoặc bạn bấm "Mời" trong bảng 👥 khi đang chơi — không cần nhập mã.</div>');
+    const msgEl = p.querySelector('#fr-msg'), fmsg = (t) => { msgEl.textContent = t || ''; };
     const draw = () => {
-      const L = store.friends;
-      p.querySelector('#fr-list').innerHTML = L.length ? L.map((f, i) =>
-        '<div class="fr-row"><span class="fr-dot"></span><span class="fr-name">' + esc(f.name) + '<small>' + esc(f.code) + '</small></span><span class="fr-st">Ngoại tuyến</span><button class="mc-act danger" data-fdel="' + i + '">Xoá</button></div>').join('')
+      let h = '';
+      if (store.frIn.length) h += '<div class="fr-sec">Lời mời kết bạn</div>' + store.frIn.map((r) =>
+        '<div class="fr-row"><span class="fr-name">' + esc(r.name) + '<small>' + esc(r.code) + '</small></span><button class="mc-act" data-fok="' + r.code + '">Chấp nhận</button><button class="mc-act danger" data-fno="' + r.code + '">Từ chối</button></div>').join('');
+      if (store.frOut.length) h += '<div class="fr-sec">Đã gửi — chờ chấp nhận</div>' + store.frOut.map((o) =>
+        '<div class="fr-row"><span class="fr-dot wait"></span><span class="fr-name">ID ' + esc(o.code) + '</span><span class="fr-st">Đang chờ</span><button class="mc-act danger" data-fcx="' + o.code + '">Huỷ</button></div>').join('');
+      h += '<div class="fr-sec">Bạn bè (' + store.friends.length + ')</div>';
+      const L = store.friends.map((f) => ({ f, st: fstate.get(f.code) })).sort((a, b) => (!!b.st - !!a.st) || (b.f.added - a.f.added));
+      h += L.length ? L.map(({ f, st }) =>
+        '<div class="fr-row"><span class="fr-dot' + (st ? ' on' : '') + '"></span><span class="fr-name">' + esc(f.name) + '<small>' + esc(f.code) + '</small></span>' +
+        '<span class="fr-st">' + (st ? (st.room ? 'Đang trong phòng' : 'Online') : 'Ngoại tuyến') + '</span>' +
+        (st && st.room ? '<button class="mc-act" data-fjoin="' + f.code + '">Vào phòng</button>' : '') +
+        '<button class="mc-act danger" data-fdel="' + f.code + '">Xoá</button></div>').join('')
         : '<div class="fr-empty">Chưa có bạn bè. Gửi ID của bạn cho người khác, hoặc nhập ID của họ ở trên.</div>';
+      p.querySelector('#fr-list').innerHTML = h;
     };
-    draw();
-    const input = p.querySelector('#fr-in');
+    frDraw = draw; draw(); fStart();
+    const input = p.querySelector('#fr-in'), addBtn = p.querySelector('#fr-addbtn');
     input.oninput = () => { input.value = input.value.replace(/\D/g, ''); };
-    const add = () => {
+    const add = async () => {
       const code = input.value.trim();
-      if (!/^\d{5}$/.test(code)) { say('ID bạn bè gồm đúng 5 chữ số'); return; }
-      if (code === store.accountId) { say('Đó là ID của chính bạn'); return; }
-      if (store.friends.some((f) => f.code === code)) { say('Đã có trong danh sách bạn bè'); return; }
-      if (store.friends.length >= FRIEND_MAX) { say('Danh sách bạn bè đã đầy (' + FRIEND_MAX + ')'); return; }
-      store.friends.push({ code, name: 'Người chơi #' + code, added: Date.now() });
-      saveStore(); input.value = ''; draw(); say('Đã thêm bạn bè');
+      if (!/^\d{5}$/.test(code)) return fmsg('ID bạn bè gồm đúng 5 chữ số');
+      if (code === store.accountId) return fmsg('Đó là ID của chính bạn');
+      if (isFriend(code)) return fmsg('Đã có trong danh sách bạn bè');
+      if (store.frOut.some((o) => o.code === code)) return fmsg('Bạn đã gửi lời mời cho ID này rồi, đang chờ họ chấp nhận');
+      const inc = store.frIn.find((r) => r.code === code); if (inc) { fAccept(code); return fmsg('Họ đã mời bạn trước — đã kết bạn'); }
+      if (store.friends.length >= FRIEND_MAX) return fmsg('Danh sách bạn bè đã đầy (' + FRIEND_MAX + ')');
+      if (!fReady) { fStart(); return fmsg('Đang kết nối tới hệ thống bạn bè, thử lại sau vài giây (cần mạng cho phép WebRTC)'); }
+      addBtn.disabled = true; fmsg('Đang tìm tài khoản ' + code + '…');
+      const c = await fProbe(code);
+      addBtn.disabled = false;
+      if (!modal.classList.contains('on')) return;
+      if (!c) return fmsg('Không tìm thấy tài khoản ID ' + code + ' (sai ID hoặc người đó đang không mở game). Chưa thêm.');
+      fSend(c, { t: 'req', name: frName() });
+      store.frOut.push({ code, ts: Date.now() }); saveStore();
+      input.value = ''; fmsg('Đã gửi lời mời tới ID ' + code + '. Chờ họ chấp nhận.'); draw();
     };
-    p.querySelector('#fr-addbtn').onclick = add;
+    addBtn.onclick = add;
     input.onkeydown = (e) => { if (e.key === 'Enter') add(); e.stopPropagation(); };
     p.querySelector('#fr-copy').onclick = () => { try { navigator.clipboard.writeText(store.accountId).then(() => say('Đã sao chép ID'), () => say('ID của bạn: ' + store.accountId)); } catch (e) { say('ID của bạn: ' + store.accountId); } };
     p.querySelector('#fr-list').onclick = (e) => {
-      const b = e.target.closest('[data-fdel]'); if (!b) return;
-      const idx = +b.dataset.fdel, f = store.friends[idx]; if (!f) return;
-      ask('Xoá ' + f.name + ' khỏi danh sách bạn bè?', () => { store.friends.splice(idx, 1); saveStore(); draw(); }, { ok: 'Xoá', danger: true });
+      const g = (a) => { const b = e.target.closest('[' + a + ']'); return b ? b.getAttribute(a) : null; };
+      let c;
+      if ((c = g('data-fok'))) fAccept(c);
+      else if ((c = g('data-fno'))) { store.frIn = store.frIn.filter((r) => r.code !== c); saveStore(); fTell(c, { t: 'dec' }); fRefresh(); }
+      else if ((c = g('data-fcx'))) { store.frOut = store.frOut.filter((o) => o.code !== c); saveStore(); fTell(c, { t: 'cxl' }); fRefresh(); }
+      else if ((c = g('data-fjoin'))) { const st = fstate.get(c); if (st && st.room) fJoinFriendRoom(st.room, (friendOf(c) || {}).name || c); }
+      else if ((c = g('data-fdel'))) {
+        const f = friendOf(c); if (!f) return;
+        ask('Xoá ' + f.name + ' khỏi danh sách bạn bè?', () => { store.friends = store.friends.filter((x) => x.code !== c); fstate.delete(c); saveStore(); fTell(c, { t: 'rm' }); fRefresh(); }, { ok: 'Xoá', danger: true });
+      }
     };
   }
+  function fAccept(code) {
+    const r = store.frIn.find((x) => x.code === code); if (!r) return;
+    if (!addFriend(code, r.name)) { say('Danh sách bạn bè đã đầy (' + FRIEND_MAX + ')'); return; }
+    store.frIn = store.frIn.filter((x) => x.code !== code); saveStore();
+    fTell(code, { t: 'acc', name: frName() }); fRefresh(); setTimeout(fPoll, 1500);
+  }
+  fBadge(); setTimeout(fStart, 800); // báo danh ngay khi mở game để bạn bè tìm thấy mình
 
   // ----- Chuỗi đăng nhập (theo tài khoản): mỗi ngày mở game +1; bỏ lỡ một ngày thì về lại 1. Pet ở trang chủ (pet.js) tiến hoá theo chuỗi này -----
   const dayOf = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -1227,15 +1436,18 @@
     else if (a === 'join') {
       const code = xCode.value.trim().toUpperCase();
       if (code.length !== 5) { xsay('Mã phòng gồm 5 ký tự'); xCode.focus(); return; }
-      let slot = store.slots.findIndex((x, k) => x && k === store.last); if (slot < 0) slot = store.slots.findIndex(Boolean);
-      if (slot < 0) { // chưa có thế giới nào: tạo ô tạm cho khách (khách không lưu game)
-        slot = 0; const now = Date.now();
-        store.slots[0] = { name: 'Co-op (khách)', mode: 'survival', avatar: 'diamond', created: now, lastPlayed: now, playtime: 0 };
-        saveStore();
-      }
-      startCoop(slot, { role: 'guest', code });
+      joinRoom(code);
     }
   });
+  function joinRoom(code) { // vào phòng bằng mã (nút "Vào phòng" ở menu, hoặc bấm từ bạn bè / lời mời)
+    let slot = store.slots.findIndex((x, k) => x && k === store.last); if (slot < 0) slot = store.slots.findIndex(Boolean);
+    if (slot < 0) { // chưa có thế giới nào: tạo ô tạm cho khách (khách không lưu game)
+      slot = 0; const now = Date.now();
+      store.slots[0] = { name: 'Co-op (khách)', mode: 'survival', avatar: 'diamond', created: now, lastPlayed: now, playtime: 0 };
+      saveStore();
+    }
+    startCoop(slot, { role: 'guest', code });
+  }
   xCode.addEventListener('input', () => { xCode.value = xCode.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
   xCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); xstage.querySelector('[data-mx=join]').click(); } e.stopPropagation(); });
   // Chạy sau khi game đã bắt đầu: mở phòng hoặc vào phòng bằng mã, và hiện bảng co-op để thấy mã / trạng thái

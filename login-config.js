@@ -8,4 +8,6 @@
 window.LOGIN_CONFIG = {
   googleClientId: '',   // dạng 1234567890-abc123.apps.googleusercontent.com
   facebookAppId: '',    // dạng 1234567890123456
+  // BẠN BÈ: dán địa chỉ Firebase Realtime Database để gửi lời mời cả khi người kia offline + ID cố định (xem FRIEND-SETUP.md)
+  friendDbUrl: '',      // dạng https://ten-du-an-default-rtdb.firebaseio.com
 };

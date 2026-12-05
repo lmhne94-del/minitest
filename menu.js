@@ -222,6 +222,7 @@
   function applyAvatar() {
     const a = getPickAv(); avEl.src = a ? a.src : 'assets/menu/avatar.webp'; avEl.classList.toggle('pick', !!a); avEl.classList.toggle('custom', !!a && a.id === 'custom'); // ảnh từ thiết bị: cắt tròn cho vừa khung
     const f = getFrame(); if (f) { frEl.src = f.src; frEl.style.display = ''; } else frEl.style.display = 'none';
+    try { if (window.Friends && window.Friends.profile) window.Friends.profile(); } catch (e) { /* bỏ qua */ } // báo bạn bè avatar / khung mới
   }
   applyAvatar();
   let curSlot = -1; // ô đang chơi (-1: chưa vào game)
@@ -1125,16 +1126,102 @@
   const isFriend = (code) => store.friends.some((f) => f.code === code);
   const friendOf = (code) => store.friends.find((f) => f.code === code);
   const cleanName = (n) => String(n || '').replace(/[<>]/g, '').slice(0, 16);
+  // Avatar + khung viền của mình, gửi kèm mọi tin để bạn bè hiển thị
+  let thumbSrc = '', thumbOf = '';
+  function fThumb() { // ảnh từ thiết bị -> ảnh nhỏ 64px để gửi đi
+    if (!AVS.custom) return '';
+    if (thumbOf === AVS.custom) return thumbSrc;
+    thumbOf = AVS.custom; thumbSrc = '';
+    const im = new Image();
+    im.onload = () => { try { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), sz = Math.min(im.width, im.height); x.drawImage(im, (im.width - sz) / 2, (im.height - sz) / 2, sz, sz, 0, 0, 64, 64); thumbSrc = c.toDataURL('image/jpeg', 0.7); } catch (e) { /* bỏ qua */ } };
+    im.src = AVS.custom; return '';
+  }
+  function myProf() { const a = getPickAv(), o = {}; if (a) o.av = a.id; if (o.av === 'custom') { const t = fThumb(); if (t) o.avc = t; } const f = getFrame(); if (f) o.fr = f.id; return o; }
+  const fMe = () => ({ ...fMe(), ...myProf() });
+  function fProf(m) { // lọc avatar / khung nhận từ người khác (chỉ nhận id hợp lệ)
+    const o = {}; if (!m) return o;
+    if (m.av === 'custom' || PICK_AVS.some((x) => x.id === m.av)) o.av = m.av;
+    if (FRAMES.some((x) => x.id === m.fr)) o.fr = m.fr;
+    if (o.av === 'custom' && typeof m.avc === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(m.avc) && m.avc.length < 12000) o.avc = m.avc;
+    return o;
+  }
+  function fApply(obj, m) { // cập nhật avatar / khung của obj theo m; trả true nếu có đổi
+    const n = fProf(m); let ch = false;
+    for (const k of ['av', 'fr', 'avc']) { if (obj[k] !== n[k]) { ch = true; if (n[k] === undefined) delete obj[k]; else obj[k] = n[k]; } }
+    return ch;
+  }
+  const fAvHtml = (o) => {
+    const src = o.av === 'custom' ? (o.avc || '') : ((PICK_AVS.find((x) => x.id === o.av) || {}).src || '');
+    const f = FRAMES.find((x) => x.id === o.fr);
+    return '<span class="fr-av"><img src="' + esc(src || 'assets/menu/avatar.webp') + '" alt="">' + (f ? frameOv(f, 56) : '') + '</span>';
+  };
 
   function fBadge() { const n = store.frIn.length; friendBtn.textContent = '👥 Bạn bè' + (n ? ' (' + n + ')' : ''); }
   let frDraw = null; // hàm vẽ lại cửa sổ Bạn bè nếu đang mở
   function fRefresh() { fBadge(); if (frDraw && modal.classList.contains('on') && panel.querySelector('#fr-list')) frDraw(); else frDraw = null; }
-  function addFriend(code, name) {
+  function addFriend(code, name, m) {
     if (isFriend(code)) return true;
     if (store.friends.length >= FRIEND_MAX) return false;
-    store.friends.push({ code, name: cleanName(name) || 'Người chơi #' + code, added: Date.now() });
+    store.friends.push({ code, name: cleanName(name) || 'Người chơi #' + code, added: Date.now(), ...fProf(m) });
     return true;
   }
+
+  // ----- Máy chủ lưu lời mời + ID cố định (Firebase Realtime Database, miễn phí; xem FRIEND-SETUP.md). Để trống friendDbUrl thì chỉ kết bạn được khi cả hai đang online -----
+  const FDB = String((window.LOGIN_CONFIG && window.LOGIN_CONFIG.friendDbUrl) || '').trim().replace(/\/+$/, '');
+  const dbUrl = (path) => FDB + '/' + path + '.json';
+  const dbReq = async (path, method, v) => { const r = await fetch(dbUrl(path), { method, body: v === undefined ? undefined : JSON.stringify(v), cache: 'no-store' }); if (!r.ok) throw new Error('db ' + r.status); return r.json(); };
+  const dbGet = (path) => dbReq(path, 'GET'), dbPut = (path, v) => dbReq(path, 'PUT', v), dbPatch = (path, v) => dbReq(path, 'PATCH', v), dbPost = (path, v) => dbReq(path, 'POST', v);
+  const PERSIST = new Set(['req', 'acc', 'dec', 'cxl', 'rm']); // tin cần tới được cả khi người nhận offline -> đi qua hộp thư trên máy chủ
+  const rnd = (n) => Array.from({ length: n }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 31)]).join('');
+  let fClaimed = false, claiming = null;
+  // Đăng ký ID với máy chủ: ID gắn với tài khoản (Google/Facebook: giống nhau trên mọi máy; khách: gắn với dữ liệu trình duyệt), không bị đổi mỗi lần vào, không trùng người khác
+  function fClaimId() {
+    if (!FDB) return Promise.resolve();
+    if (fClaimed) return Promise.resolve();
+    if (claiming) return claiming;
+    claiming = (async () => {
+      const owner = accNS ? 'acc:' + accNS : (store.owner || (store.owner = 'g:' + rnd(16), saveStore(), store.owner));
+      const key = accNS.replace(/[.#$\[\]\/]/g, '_');
+      if (accNS) { const lk = await dbGet('links/' + key); if (/^\d{5}$/.test(lk || '') && lk !== store.accountId) { store.accountId = lk; saveStore(); } }
+      for (let i = 0; i < 12; i++) {
+        const rec = await dbGet('accounts/' + store.accountId);
+        if (!rec || rec.o === owner) {
+          await dbPut('accounts/' + store.accountId, { o: owner, ...fMe(), ts: Date.now() });
+          if (accNS) await dbPut('links/' + key, store.accountId);
+          fClaimed = true; return;
+        }
+        store.accountId = String(10000 + Math.floor(Math.random() * 90000)); saveStore(); // ID này đã có chủ khác -> đổi sang ID trống (chỉ xảy ra lúc đăng ký lần đầu)
+      }
+    })().catch(() => { /* mất mạng: thử lại ở lần quét sau */ }).finally(() => { claiming = null; });
+    return claiming;
+  }
+  let dbBusy = false;
+  async function dbPoll() { // lấy lời mời / chấp nhận / xoá bạn gửi tới khi mình offline
+    if (!FDB || dbBusy) return; dbBusy = true;
+    try {
+      await fClaimId(); if (!fClaimed) return;
+      const box = await dbGet('inbox/' + store.accountId);
+      if (box && typeof box === 'object') {
+        const del = {};
+        for (const [k, m] of Object.entries(box)) { del[k] = null; if (m && PERSIST.has(m.t) && /^\d{5}$/.test(m.from) && m.from !== store.accountId) fOnData(m.from, null, m); }
+        await dbPatch('inbox/' + store.accountId, del);
+      }
+      if (Date.now() - (dbPoll.seen || 0) > 120000) { dbPoll.seen = Date.now(); fPushProf(); fSync(); }
+    } catch (e) { /* bỏ qua */ } finally { dbBusy = false; }
+  }
+  function fPushProf() { if (FDB && fClaimed) { const o = fMe(); dbPatch('accounts/' + store.accountId, { name: o.name, av: o.av || null, fr: o.fr || null, avc: o.avc || null, ts: Date.now() }).catch(() => {}); } }
+  async function fSync() { // lấy avatar / khung / tên mới nhất của bạn bè từ máy chủ (kể cả người đang offline)
+    if (!FDB) return;
+    let ch = false;
+    await Promise.all([...store.friends, ...store.frOut, ...store.frIn].map(async (f) => {
+      try { const rec = await dbGet('accounts/' + f.code); if (rec) { if (f.name !== undefined && rec.name && cleanName(rec.name) !== f.name && f.added) { f.name = cleanName(rec.name); ch = true; } if (fApply(f, rec)) ch = true; } } catch (e) { /* bỏ qua */ }
+    }));
+    if (ch) { saveStore(); fRefresh(); }
+  }
+  function fPersist(code, c, m) { // gửi tin quan trọng: qua máy chủ nếu có, không thì P2P
+    if (FDB) dbPost('inbox/' + code, { ...m, from: store.accountId, name: m.name || frName(), ts: Date.now() }).catch(() => fSend(c, m)); else fSend(c, m);
+  }
+  setInterval(dbPoll, 8000);
 
   function fLoad() {
     return new Promise((res, rej) => {
@@ -1146,6 +1233,7 @@
   async function fStart() {
     if (fpeer || fLoading) return;
     fLoading = true;
+    await fClaimId(); dbPoll();
     try { await fLoad(); } catch (e) { fLoading = false; return; }
     fLoading = false;
     if (fpeer) return;
@@ -1196,28 +1284,28 @@
     c.on('open', () => fAttach(c, code));
   }
   const fSend = (c, m) => { try { if (c && c.open) c.send(m); } catch (e) { /* bỏ qua */ } };
-  const fTell = (code, m) => { fProbe(code).then((c) => { if (c) fSend(c, m); }); }; // gửi tin cho 1 tài khoản (nếu tới được)
+  const fTell = (code, m) => { if (FDB && PERSIST.has(m.t)) fPersist(code, null, m); else fProbe(code).then((c) => { if (c) fSend(c, m); }); }; // gửi tin cho 1 tài khoản (nếu tới được)
 
   function fOnData(code, c, m) {
     if (!m || typeof m !== 'object') return;
     const nm = cleanName(m.name);
     switch (m.t) {
       case 'req': { // lời mời kết bạn
-        if (isFriend(code)) { fSend(c, { t: 'acc', name: frName() }); break; }
+        if (isFriend(code)) { fPersist(code, c, { t: 'acc', ...fMe() }); break; }
         const oi = store.frOut.findIndex((o) => o.code === code);
         if (oi >= 0) { // hai bên cùng gửi cho nhau => thành bạn luôn
           store.frOut.splice(oi, 1);
-          if (addFriend(code, nm)) { fSend(c, { t: 'acc', name: frName() }); say('Đã kết bạn với ' + (nm || code)); }
+          if (addFriend(code, nm, m)) { fPersist(code, c, { t: 'acc', ...fMe() }); say('Đã kết bạn với ' + (nm || code)); }
           saveStore(); fRefresh(); break;
         }
         const r = store.frIn.find((x) => x.code === code);
-        if (r) { if (nm) r.name = nm; }
-        else if (store.frIn.length < FRIEND_MAX) { store.frIn.push({ code, name: nm || 'Người chơi #' + code, ts: Date.now() }); say((nm || code) + ' gửi lời mời kết bạn'); }
+        if (r) { if (nm) r.name = nm; fApply(r, m); }
+        else if (store.frIn.length < FRIEND_MAX) { store.frIn.push({ code, name: nm || 'Người chơi #' + code, ts: Date.now(), ...fProf(m) }); say((nm || code) + ' gửi lời mời kết bạn'); }
         saveStore(); fRefresh(); break;
       }
       case 'acc': { // họ chấp nhận lời mời của mình
         const oi = store.frOut.findIndex((o) => o.code === code);
-        if (oi >= 0) { store.frOut.splice(oi, 1); if (addFriend(code, nm)) say((nm || code) + ' đã chấp nhận kết bạn'); saveStore(); fRefresh(); }
+        if (oi >= 0) { store.frOut.splice(oi, 1); if (addFriend(code, nm, m)) say((nm || code) + ' đã chấp nhận kết bạn'); saveStore(); fRefresh(); }
         break;
       }
       case 'dec': { const oi = store.frOut.findIndex((o) => o.code === code); if (oi >= 0) { store.frOut.splice(oi, 1); saveStore(); fRefresh(); } break; }
@@ -1226,13 +1314,14 @@
       case 'hi': case 'ho': { // báo danh / cập nhật trạng thái (hi cần trả lời ho; ho thì không)
         if (!isFriend(code)) {
           const oi = store.frOut.findIndex((o) => o.code === code);
-          if (oi >= 0) { store.frOut.splice(oi, 1); addFriend(code, nm); saveStore(); say((nm || code) + ' đã chấp nhận kết bạn'); } // họ đã nhận bạn mà tin 'acc' bị lỡ
-          else if (m.t === 'hi' && !store.frIn.some((x) => x.code === code)) { fSend(c, { t: 'rm' }); break; } // họ vẫn giữ mình trong danh sách mà mình không có họ
+          if (oi >= 0) { store.frOut.splice(oi, 1); addFriend(code, nm, m); saveStore(); say((nm || code) + ' đã chấp nhận kết bạn'); } // họ đã nhận bạn mà tin 'acc' bị lỡ
+          else if (m.t === 'hi' && !store.frIn.some((x) => x.code === code)) { fPersist(code, c, { t: 'rm' }); break; } // họ vẫn giữ mình trong danh sách mà mình không có họ
           else break;
         }
         const f = friendOf(code); if (f && nm) f.name = nm;
+        if (f && fApply(f, m)) saveStore();
         fstate.set(code, { name: nm || (f && f.name) || code, room: /^[A-Z0-9]{5}$/.test(m.room || '') ? m.room : '' });
-        if (m.t === 'hi') fSend(c, { t: 'ho', name: frName(), room: curRoom() });
+        if (m.t === 'hi') fSend(c, { t: 'ho', ...fMe(), room: curRoom() });
         fRefresh(); break;
       }
       case 'inv': { // lời mời vào phòng (chỉ nhận từ bạn bè)
@@ -1249,12 +1338,12 @@
       const now = Date.now(), n0 = store.frOut.length;
       store.frOut = store.frOut.filter((o) => now - o.ts < 7 * 864e5); if (store.frOut.length !== n0) { saveStore(); fRefresh(); }
       if (!fReady) return;
-      for (const f of store.friends.slice()) { const c = await fProbe(f.code); if (c) fSend(c, { t: 'hi', name: frName(), room: curRoom() }); }
-      for (const o of store.frOut.slice()) { const c = await fProbe(o.code); if (c) fSend(c, { t: 'req', name: frName() }); }
+      for (const f of store.friends.slice()) { const c = await fProbe(f.code); if (c) fSend(c, { t: 'hi', ...fMe(), room: curRoom() }); }
+      if (!FDB) for (const o of store.frOut.slice()) { const c = await fProbe(o.code); if (c) fSend(c, { t: 'req', ...fMe() }); }
     } finally { polling = false; fRefresh(); }
   }
   setInterval(() => { if (!fpeer) fStart(); else fPoll(); }, 20000);
-  function fPresence() { for (const [code, c] of fconns) if (c.open && isFriend(code)) fSend(c, { t: 'ho', name: frName(), room: curRoom() }); }
+  function fPresence() { for (const [code, c] of fconns) if (c.open && isFriend(code)) fSend(c, { t: 'ho', ...fMe(), room: curRoom() }); }
 
   // Popup mời vào phòng (hiện cả trong menu lẫn khi đang chơi)
   const fcss = document.createElement('style');
@@ -1282,9 +1371,10 @@
     invite(code) {
       const room = curRoom(), c = fconns.get(code);
       if (!room) return 'Bạn chưa ở trong phòng nào'; if (!c || !c.open) return 'Bạn này vừa ngoại tuyến';
-      fSend(c, { t: 'inv', name: frName(), room }); return 'Đã mời ' + ((friendOf(code) || {}).name || code);
+      fSend(c, { t: 'inv', ...fMe(), room }); return 'Đã mời ' + ((friendOf(code) || {}).name || code);
     },
     presence: fPresence,
+    profile() { fPresence(); fPushProf(); }, // avatar / khung vừa đổi
   };
 
   function showFriends() {
@@ -1293,25 +1383,25 @@
       '<div class="fr-add"><input id="fr-in" maxlength="5" placeholder="Nhập ID bạn bè (5 số)" autocomplete="off"><button class="mc-act" id="fr-addbtn">Gửi lời mời</button></div>' +
       '<div class="fr-msg" id="fr-msg"></div>' +
       '<div id="fr-list"></div>' +
-      '<div class="mc-note">Cả hai cần đang mở game để tìm thấy nhau. Bạn bè online sẽ hiện nút "Vào phòng" khi họ đang mở phòng, hoặc bạn bấm "Mời" trong bảng 👥 khi đang chơi — không cần nhập mã.</div>');
+      '<div class="mc-note">' + (FDB ? 'Gửi lời mời được cả khi bạn kia offline. ' : 'Chưa cấu hình friendDbUrl: cả hai cần đang mở game. ') + 'Bạn online có nút "Vào phòng", hoặc bấm "Mời" ở bảng 👥 khi đang chơi.</div>');
     const msgEl = p.querySelector('#fr-msg'), fmsg = (t) => { msgEl.textContent = t || ''; };
     const draw = () => {
       let h = '';
       if (store.frIn.length) h += '<div class="fr-sec">Lời mời kết bạn</div>' + store.frIn.map((r) =>
-        '<div class="fr-row"><span class="fr-name">' + esc(r.name) + '<small>' + esc(r.code) + '</small></span><button class="mc-act" data-fok="' + r.code + '">Chấp nhận</button><button class="mc-act danger" data-fno="' + r.code + '">Từ chối</button></div>').join('');
+        '<div class="fr-row">' + fAvHtml(r) + '<span class="fr-name">' + esc(r.name) + '<small>' + esc(r.code) + '</small></span><button class="mc-act" data-fok="' + r.code + '">Chấp nhận</button><button class="mc-act danger" data-fno="' + r.code + '">Từ chối</button></div>').join('');
       if (store.frOut.length) h += '<div class="fr-sec">Đã gửi — chờ chấp nhận</div>' + store.frOut.map((o) =>
-        '<div class="fr-row"><span class="fr-dot wait"></span><span class="fr-name">ID ' + esc(o.code) + '</span><span class="fr-st">Đang chờ</span><button class="mc-act danger" data-fcx="' + o.code + '">Huỷ</button></div>').join('');
+        '<div class="fr-row">' + fAvHtml(o) + '<span class="fr-dot wait"></span><span class="fr-name">' + esc(o.name || 'ID ' + o.code) + '<small>' + esc(o.code) + '</small></span><span class="fr-st">Đang chờ</span><button class="mc-act danger" data-fcx="' + o.code + '">Huỷ</button></div>').join('');
       h += '<div class="fr-sec">Bạn bè (' + store.friends.length + ')</div>';
       const L = store.friends.map((f) => ({ f, st: fstate.get(f.code) })).sort((a, b) => (!!b.st - !!a.st) || (b.f.added - a.f.added));
       h += L.length ? L.map(({ f, st }) =>
-        '<div class="fr-row"><span class="fr-dot' + (st ? ' on' : '') + '"></span><span class="fr-name">' + esc(f.name) + '<small>' + esc(f.code) + '</small></span>' +
+        '<div class="fr-row">' + fAvHtml(f) + '<span class="fr-dot' + (st ? ' on' : '') + '"></span><span class="fr-name">' + esc(f.name) + '<small>' + esc(f.code) + '</small></span>' +
         '<span class="fr-st">' + (st ? (st.room ? 'Đang trong phòng' : 'Online') : 'Ngoại tuyến') + '</span>' +
         (st && st.room ? '<button class="mc-act" data-fjoin="' + f.code + '">Vào phòng</button>' : '') +
         '<button class="mc-act danger" data-fdel="' + f.code + '">Xoá</button></div>').join('')
         : '<div class="fr-empty">Chưa có bạn bè. Gửi ID của bạn cho người khác, hoặc nhập ID của họ ở trên.</div>';
       p.querySelector('#fr-list').innerHTML = h;
     };
-    frDraw = draw; draw(); fStart();
+    frDraw = draw; draw(); fStart(); dbPoll(); fSync();
     const input = p.querySelector('#fr-in'), addBtn = p.querySelector('#fr-addbtn');
     input.oninput = () => { input.value = input.value.replace(/\D/g, ''); };
     const add = async () => {
@@ -1322,13 +1412,22 @@
       if (store.frOut.some((o) => o.code === code)) return fmsg('Bạn đã gửi lời mời cho ID này rồi, đang chờ họ chấp nhận');
       const inc = store.frIn.find((r) => r.code === code); if (inc) { fAccept(code); return fmsg('Họ đã mời bạn trước — đã kết bạn'); }
       if (store.friends.length >= FRIEND_MAX) return fmsg('Danh sách bạn bè đã đầy (' + FRIEND_MAX + ')');
+      if (FDB) { // có máy chủ: tìm theo danh sách tài khoản, người kia offline vẫn gửi được lời mời
+        addBtn.disabled = true; fmsg('Đang tìm tài khoản ' + code + '…');
+        let rec; try { await fClaimId(); rec = await dbGet('accounts/' + code); } catch (e) { addBtn.disabled = false; return fmsg('Không kết nối được máy chủ bạn bè, thử lại sau'); }
+        addBtn.disabled = false;
+        if (!rec) return fmsg('Không tìm thấy tài khoản ID ' + code + '. Chưa thêm.');
+        fPersist(code, null, { t: 'req', ...fMe() });
+        store.frOut.push({ code, ts: Date.now(), name: cleanName(rec.name), ...fProf(rec) }); saveStore();
+        input.value = ''; fmsg('Đã gửi lời mời tới ' + (cleanName(rec.name) || 'ID ' + code) + '. Họ sẽ thấy khi mở game, kể cả đang offline.'); draw(); return;
+      }
       if (!fReady) { fStart(); return fmsg('Đang kết nối tới hệ thống bạn bè, thử lại sau vài giây (cần mạng cho phép WebRTC)'); }
       addBtn.disabled = true; fmsg('Đang tìm tài khoản ' + code + '…');
       const c = await fProbe(code);
       addBtn.disabled = false;
       if (!modal.classList.contains('on')) return;
       if (!c) return fmsg('Không tìm thấy tài khoản ID ' + code + ' (sai ID hoặc người đó đang không mở game). Chưa thêm.');
-      fSend(c, { t: 'req', name: frName() });
+      fSend(c, { t: 'req', ...fMe() });
       store.frOut.push({ code, ts: Date.now() }); saveStore();
       input.value = ''; fmsg('Đã gửi lời mời tới ID ' + code + '. Chờ họ chấp nhận.'); draw();
     };
@@ -1350,9 +1449,9 @@
   }
   function fAccept(code) {
     const r = store.frIn.find((x) => x.code === code); if (!r) return;
-    if (!addFriend(code, r.name)) { say('Danh sách bạn bè đã đầy (' + FRIEND_MAX + ')'); return; }
+    if (!addFriend(code, r.name, r)) { say('Danh sách bạn bè đã đầy (' + FRIEND_MAX + ')'); return; }
     store.frIn = store.frIn.filter((x) => x.code !== code); saveStore();
-    fTell(code, { t: 'acc', name: frName() }); fRefresh(); setTimeout(fPoll, 1500);
+    fTell(code, { t: 'acc', ...fMe() }); fRefresh(); setTimeout(fPoll, 1500);
   }
   fBadge(); setTimeout(fStart, 800); // báo danh ngay khi mở game để bạn bè tìm thấy mình
 

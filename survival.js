@@ -6140,10 +6140,10 @@ function isSwamp(x, y) { return swampType(x, y) > 0; }
 
 // ---------- Biển ----------
 // 0 = không phải biển, 1 = bãi cát, 2 = nước nông (lội chậm), 3 = nước sâu (ô SEA: không đi vào được, chỉ bắn / phép bay qua)
-const SEA_T = 0.46;        // ngưỡng nhiễu: càng cao biển càng rộng
-const SEA_START = 50;      // biển không mọc sát khu xuất phát (ô)
+const SEA_T = 0.42;        // ngưỡng nhiễu: càng cao biển càng rộng
+const SEA_START = 100;     // biển không mọc sát khu xuất phát (ô)
 const seaCache = new Map();
-function seaNoise(x, y) { return vnoise(x / 105 + 910, y / 105 - 640) * 0.78 + vnoise(x / 16 - 250, y / 16 + 130) * 0.22; }
+function seaNoise(x, y) { return vnoise(x / 200 + 910, y / 200 - 640) * 0.92 + vnoise(x / 16 - 250, y / 16 + 130) * 0.08; } // nhiễu thô to (biển rộng, liền khối) + chút nhiễu mịn để bờ biển không quá tròn
 // Nước thô (chưa tính bãi cát): 0 / 2 nông / 3 sâu; không mọc đè làng, chợ, đầm lầy, Cây Cổ Thụ, nhà Phù Thủy
 const seaRawCache = new Map();
 function seaRaw(x, y) {
@@ -6156,7 +6156,7 @@ function seaRaw(x, y) {
     if (vs !== undefined) v = vs;
     else if (far > 20) {
       const n = seaNoise(x, y);
-      const t = SEA_T - Math.max(0, SEA_START - far) * 0.012;
+      const t = SEA_T - Math.max(0, SEA_START - far) * 0.006;
       if (n < t && swampType(x, y) === 0 && !nearVillageObj(x, y, 10) && !villageAt(x, y)) v = n < t - 0.05 ? 3 : 2;
     }
     if (seaRawCache.size > 250000) seaRawCache.clear();

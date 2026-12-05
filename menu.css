@@ -325,3 +325,7 @@
 .fr-sec{margin:14px 0 4px;font-size:20px;color:#ffd36b;letter-spacing:1px}
 .fr-dot.on{background:#6fdc4a;box-shadow:0 0 8px #6fdc4a}.fr-dot.wait{background:#e0a94a}
 .fr-row .mc-act{white-space:nowrap}
+
+.fr-av{position:relative;flex:none;display:block;width:56px;height:56px;margin:18px 26px 18px 22px}
+.fr-av>img:first-child{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;background:#1a0838}
+.fr-row{padding:0}#fr-list{max-height:380px}
